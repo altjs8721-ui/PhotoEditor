@@ -1957,3 +1957,47 @@ README.TXT에 다시 반영한다.
   5) 각 그룹 [앨범 열기 ›]/[갤러리 열기 ›] 이동
   6) 미리보기 다이얼로그의 [해당 위치 열기]/[다시 휴지통]과 목록 반영
   7) "복원된 항목"에서 ‹·시스템 뒤로가기로 휴지통(또는 앨범 상세) 복귀
+
+5. 2026-12-05 수정: 복원 후 [바로보기]가 앨범으로 이동하지 않던 버그
+
+- 원인: LaunchedEffect(restoreOpenRequest) 본문 첫 줄에서 키인 restoreOpenRequest를
+  곧바로 null로 바꿨고, openRestoredLocation의 withContext(Dispatchers.IO)에서
+  일시중단되는 순간 리컴포지션이 일어나 키가 바뀐 코루틴이 취소(CancellationException)
+  되어 screen = "albumPhotos"까지 도달하지 못했다.
+- 수정: restoreOpenRequest 상태와 LaunchedEffect를 없앴다. 스낵바 결과가
+  SnackbarResult.ActionPerformed일 때 이미 실행 중인 scope.launch 안에서
+  openRestoredOutcome(outcome)을 그대로 호출하므로, 리컴포지션/키 변경과 무관하게
+  끝까지 실행된다.
+- openRestoredLocation: 앨범 사진 조회 결과가 비어 있으면 delay(300) 후 한 번 더
+  조회한다(복원 직후 MediaStore 색인 반영 지연 대비). 두 번 모두 비면 안내 문구를
+  띄우고 앨범 목록으로 이동한다.
+- openRestoredLocation / openRestoredOutcome은 사용처(restoreLauncher)보다 앞에
+  정의한다(코틀린 지역 함수는 선언 전에 호출할 수 없다).
+
+6. 2026-12-05 수정: 휴지통 상단 정리와 뒤로가기 선택 해제 단계
+
+- 휴지통 화면 상단 요약 바("총 N장 · XX MB · 30일 후 삭제" + [비우기])를 삭제하고
+  "30일 경과 후 자동 삭제됩니다." 안내 문구만 남겼다. 상단 전체 선택(check-check)
+  아이콘과 전체/앨범/사진 탭 구조는 그대로다. 휴지통 비우기는 전체 선택 후
+  [영구 삭제]로 한다.
+- 휴지통 본문의 "앨범 N개" / "사진 N장" 섹션 제목 행을 삭제해, 탭·2단 필터 아래로
+  앨범 카드와 사진 그리드가 바로 이어진다. 빈 안내는 "휴지통이 비어 있어요."
+  (전체가 빔), "휴지통에 보관된 앨범이 없어요."(앨범 탭이 빔), "휴지통에 보관된
+  사진이 없어요."(사진 탭이 빔)만 표시한다.
+- 뒤로가기(시스템 BackHandler + 상단 바 ‹)에 공통 첫 단계 clearSelectionStep()을
+  두어 선택 상태가 있는 화면에서 일관되게 동작한다.
+  1) 휴지통 / 휴지통 앨범 상세: selectedTrashUris가 있으면 선택 해제
+  2) 편집한 사진 / 업로드용 사진: albumManagementMode이거나 selectedAlbumPaths가
+     있으면 둘 다 해제
+  3) 갤러리: selected가 있으면 선택 해제
+  선택이 없을 때만 기존처럼 상위 화면(home 등)으로 나간다.
+- albumPhotos 화면은 항목 선택 기능이 없어 해제할 선택 상태가 없다.
+
+빌드 확인 (2026-12-05)
+
+- 실행 환경: JDK 17.0.21.1, Android SDK(compileSdk/targetSdk 37, build-tools 36.0.0)
+- 명령: ./gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1
+- 결과: BUILD SUCCESSFUL (Kotlin 컴파일, dex, 패키징 완료)
+- 남은 경고는 기존 ExifInterface.getLatLong / TAG_ISO_SPEED_RATINGS deprecated 2건뿐이다.
+- 실기기 확인 필요: 스낵바 [바로보기] → 앨범/갤러리 이동, 휴지통 상단 정리 화면,
+  각 화면에서 뒤로가기 1단계 선택 해제(상단 ‹ / 시스템 뒤로가기 양쪽).

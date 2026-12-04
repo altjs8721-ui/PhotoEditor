@@ -447,7 +447,6 @@ private fun PhotoEditorApp() {
     var restoredRetrashedUris by remember { mutableStateOf<Set<Uri>>(emptySet()) }
     // "복원된 항목"에서 ‹로 돌아갈 화면(휴지통 / 휴지통 앨범 상세)
     var restoredOriginScreen by remember { mutableStateOf("trash") }
-    var restoreOpenRequest by remember { mutableStateOf<RestoreOutcome?>(null) }
     var selectedRestoredPhoto by remember { mutableStateOf<RestoredPhoto?>(null) }
     var showRestoredPhotoDialog by remember { mutableStateOf(false) }
     var moveToTrashBatches by remember { mutableStateOf<List<List<Uri>>>(emptyList()) }
@@ -816,6 +815,59 @@ private fun PhotoEditorApp() {
     }
     moveToTrashLauncherRef = moveToTrashLauncher
 
+    // 복원된 사진의 위치(앨범/갤러리)로 바로 이동한다.
+    // refreshPhotos()는 비동기라 복원 직후 photos가 아직 갱신 전일 수 있으므로,
+    // 앨범을 열 때는 기기 사진을 직접 다시 조회해 상태를 맞춘 뒤 이동한다.
+    suspend fun openRestoredLocation(location: RestoredLocation) {
+        if (location.isGallery) {
+            val dates = location.photos.map { it.entry.date }.filter { it > 0L }
+            galleryDateFilter = if (dates.isNotEmpty()) {
+                GalleryDateFilter(
+                    startDate = Instant.ofEpochMilli(dates.min()).atZone(ZoneId.systemDefault()).toLocalDate(),
+                    endDate = Instant.ofEpochMilli(dates.max()).atZone(ZoneId.systemDefault()).toLocalDate()
+                )
+            } else null
+            screen = "gallery"
+            return
+        }
+        var refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
+        var restoredAlbumPhotos = refreshed.filter { it.relativePath == location.relativePath }
+        if (restoredAlbumPhotos.isEmpty()) {
+            // 복원 직후 MediaStore 색인 반영이 아주 미세하게 늦을 수 있어 한 번 더 조회한다.
+            delay(300)
+            refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
+            restoredAlbumPhotos = refreshed.filter { it.relativePath == location.relativePath }
+        }
+        photos.clear()
+        photos.addAll(refreshed)
+        if (restoredAlbumPhotos.isNotEmpty()) {
+            activeAlbum = PhotoAlbum(location.name, location.relativePath, restoredAlbumPhotos.sortedByDescending { it.date })
+            screen = "albumPhotos"
+        } else {
+            infoMessage = "복원된 사진을 아직 불러오지 못했습니다. 앨범 목록에서 확인해 주세요."
+            screen = if (location.relativePath.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/")) "uploadAlbums" else "editAlbums"
+        }
+    }
+
+    // [바로보기] 처리. 예전에는 LaunchedEffect(restoreOpenRequest)의 키를 본문에서 곧바로 null로 바꿨는데,
+    // openRestoredLocation의 withContext(Dispatchers.IO)에서 일시중단되는 순간 리컴포지션이 일어나
+    // 키가 바뀐 LaunchedEffect 코루틴이 취소(CancellationException)되어 앨범으로 이동하지 못했다.
+    // 이제는 키와 무관한 코루틴(스낵바 액션을 받은 scope.launch)에서 이어서 실행한다.
+    suspend fun openRestoredOutcome(outcome: RestoreOutcome) {
+        val locations = buildRestoredLocations(outcome.photos.filter { it.entry.uri !in restoredRetrashedUris })
+        when {
+            locations.isEmpty() -> infoMessage = "복원된 사진을 찾지 못했습니다. 앨범 목록에서 확인해 주세요."
+            // 한 곳만 복원되면 그 앨범/갤러리로 바로 이동한다.
+            locations.size == 1 -> openRestoredLocation(locations.first())
+            // 여러 위치가 섞여 있으면 위치별로 묶어 보여 주는 임시 화면으로 간다.
+            else -> {
+                restoredPreviewTab = "all"
+                restoredPreviewFilter = TRASH_FILTER_ALL
+                screen = "restoredPreview"
+            }
+        }
+    }
+
     var restoreLauncherRef: ManagedActivityResultLauncher<IntentSenderRequest, ActivityResult>? = null
     val restoreLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -860,7 +912,8 @@ private fun PhotoEditorApp() {
                             duration = SnackbarDuration.Long
                         )
                         if (snackbarResult == SnackbarResult.ActionPerformed) {
-                            restoreOpenRequest = outcome
+                            // LaunchedEffect 키에 묶지 않고 이 코루틴에서 그대로 이어서 처리한다.
+                            openRestoredOutcome(outcome)
                         }
                     }
                 }
@@ -961,49 +1014,6 @@ private fun PhotoEditorApp() {
             pendingRestorePhotos = emptyList()
             pendingRestoreCount = 0
             infoMessage = "사진을 복원하지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
-        }
-    }
-
-    // 복원된 사진의 위치(앨범/갤러리)로 바로 이동한다.
-    // refreshPhotos()는 비동기라 복원 직후 photos가 아직 갱신 전일 수 있으므로,
-    // 앨범을 열 때는 기기 사진을 직접 다시 조회해 상태를 맞춘 뒤 이동한다.
-    suspend fun openRestoredLocation(location: RestoredLocation) {
-        if (location.isGallery) {
-            val dates = location.photos.map { it.entry.date }.filter { it > 0L }
-            galleryDateFilter = if (dates.isNotEmpty()) {
-                GalleryDateFilter(
-                    startDate = Instant.ofEpochMilli(dates.min()).atZone(ZoneId.systemDefault()).toLocalDate(),
-                    endDate = Instant.ofEpochMilli(dates.max()).atZone(ZoneId.systemDefault()).toLocalDate()
-                )
-            } else null
-            screen = "gallery"
-            return
-        }
-        val refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
-        photos.clear()
-        photos.addAll(refreshed)
-        val restoredAlbumPhotos = refreshed.filter { it.relativePath == location.relativePath }
-        if (restoredAlbumPhotos.isNotEmpty()) {
-            activeAlbum = PhotoAlbum(location.name, location.relativePath, restoredAlbumPhotos.sortedByDescending { it.date })
-            screen = "albumPhotos"
-        } else {
-            infoMessage = "복원된 사진을 아직 불러오지 못했습니다. 앨범 목록에서 확인해 주세요."
-            screen = if (location.relativePath.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/")) "uploadAlbums" else "editAlbums"
-        }
-    }
-
-    LaunchedEffect(restoreOpenRequest) {
-        val request = restoreOpenRequest ?: return@LaunchedEffect
-        restoreOpenRequest = null
-        val locations = buildRestoredLocations(request.photos.filter { it.entry.uri !in restoredRetrashedUris })
-        if (locations.size == 1) {
-            // 한 곳만 복원되면 그 앨범/갤러리로 바로 이동한다.
-            openRestoredLocation(locations.first())
-        } else {
-            // 여러 위치가 섞여 있으면 위치별로 묶어 보여 주는 임시 화면으로 간다.
-            restoredPreviewTab = "all"
-            restoredPreviewFilter = TRASH_FILTER_ALL
-            screen = "restoredPreview"
         }
     }
 
@@ -1120,12 +1130,28 @@ private fun PhotoEditorApp() {
     }
 
     val inEditor = editorQueue.isNotEmpty() && editorIndex in editorQueue.indices
+    // 화면별 선택 상태가 있으면 먼저 해제하고 true를 돌려준다. 뒤로가기(상단 ‹ / 시스템)의 공통 첫 단계다.
+    fun clearSelectionStep(): Boolean = when {
+        (screen == "trash" || screen == "trashAlbumPhotos") && selectedTrashUris.isNotEmpty() -> {
+            selectedTrashUris.clear()
+            true
+        }
+        (screen == "editAlbums" || screen == "uploadAlbums") &&
+                (albumManagementMode || selectedAlbumPaths.isNotEmpty()) -> {
+            albumManagementMode = false
+            selectedAlbumPaths.clear()
+            true
+        }
+        screen == "gallery" && selected.isNotEmpty() -> {
+            selected.clear()
+            true
+        }
+        else -> false
+    }
     BackHandler(enabled = inEditor) { showExitDialog = true }
     BackHandler(enabled = !inEditor && screen != "home") {
-        if ((screen == "trash" || screen == "trashAlbumPhotos") && selectedTrashUris.isNotEmpty()) {
-            selectedTrashUris.clear()
-            return@BackHandler
-        }
+        // 선택 모드에서는 화면을 나가기 전에 선택을 먼저 해제한다.
+        if (clearSelectionStep()) return@BackHandler
         if (screen == "trashAlbumPhotos") selectedTrashUris.clear()
         screen = when (screen) {
             "hiddenFolders" -> "settings"
@@ -1326,10 +1352,7 @@ private fun PhotoEditorApp() {
                     if (screen != "home" && screen != "settings" && screen != "hiddenFolders") {
                         Box(
                             Modifier.size(40.dp).clip(CircleShape).clickable {
-                                if ((screen == "trash" || screen == "trashAlbumPhotos") && selectedTrashUris.isNotEmpty()) {
-                                    // 선택 모드에서는 뒤로가기가 선택 해제로 동작한다.
-                                    selectedTrashUris.clear()
-                                } else {
+                                if (!clearSelectionStep()) {
                                     if (screen == "trashAlbumPhotos") selectedTrashUris.clear()
                                     screen = when (screen) {
                                         "albumPhotos" -> if (activeAlbum?.relativePath?.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/") == true) "uploadAlbums" else "editAlbums"
@@ -1760,11 +1783,6 @@ private fun PhotoEditorApp() {
                                     onClearSelection = { selectedTrashUris.clear() },
                                     onRestoreSelected = { uris -> requestRestore(uris) },
                                     onDeleteSelected = { uris -> requestPermanentDelete(uris, "선택한 항목") },
-                                    onEmptyTrash = {
-                                        if (trashedPhotos.isNotEmpty()) {
-                                            requestPermanentDelete(trashedPhotos.map { it.uri }, "휴지통 전체")
-                                        }
-                                    },
                                     onOpenPhoto = { photo ->
                                         selectedTrashPhoto = photo
                                         showTrashPhotoDialog = true
@@ -2157,7 +2175,6 @@ private fun TrashScreenContent(
     onClearSelection: () -> Unit,
     onRestoreSelected: (List<Uri>) -> Unit,
     onDeleteSelected: (List<Uri>) -> Unit,
-    onEmptyTrash: () -> Unit,
     onOpenPhoto: (TrashPhotoEntry) -> Unit,
     onOpenAlbum: (TrashAlbum) -> Unit
 ) {
@@ -2171,10 +2188,11 @@ private fun TrashScreenContent(
     }
 
     Column(Modifier.fillMaxSize()) {
-        TrashSummaryBar(
-            totalCount = allPhotos.size,
-            totalBytes = allPhotos.sumOf { it.sizeBytes },
-            onEmptyTrash = onEmptyTrash
+        // 상단 용량/개수 요약과 [비우기] 버튼은 두지 않는다. 전체 선택 후 [영구 삭제]로 비우는 방식만 남긴다.
+        Text(
+            "30일 경과 후 자동 삭제됩니다.",
+            color = Muted, fontSize = 12.sp,
+            modifier = Modifier.padding(start = 2.dp, top = 2.dp)
         )
         Spacer(Modifier.height(8.dp))
         if (allPhotos.isEmpty()) {
@@ -2222,73 +2240,59 @@ private fun TrashScreenContent(
                         }
                     }
 
-                    if (selectedTab != "photos") {
+                    // 본문 섬션 제목("앨범 N개" / "사진 N장") 없이 카드와 그리드가 바로 이어진다.
+                    // 빈 안내는 해당 탭을 직접 골랐을 때만 보여 준다.
+                    if (selectedTab == "albums" && albums.isEmpty()) {
+                        item { Text("휴지통에 보관된 앨범이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
+                    }
+                    if (selectedTab != "photos" && albums.isNotEmpty()) {
                         item {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("앨범", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.weight(1f))
-                                Text("${albums.size}개", color = Muted, fontSize = 12.sp)
-                            }
-                        }
-                        if (albums.isEmpty()) {
-                            item { Text("휴지통에 보관된 앨범이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
-                        } else {
-                            item {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TrashAlbumCard(
-                                        albums.first(), Modifier.fillMaxWidth(), wide = true,
-                                        selected = albums.first().photos.all { it.uri in selectedUris },
-                                        onSelect = { toggleUris(albums.first().photos.map { it.uri }) },
-                                        onOpen = {
-                                            if (selectionMode) toggleUris(albums.first().photos.map { it.uri })
-                                            else onOpenAlbum(albums.first())
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TrashAlbumCard(
+                                    albums.first(), Modifier.fillMaxWidth(), wide = true,
+                                    selected = albums.first().photos.all { it.uri in selectedUris },
+                                    onSelect = { toggleUris(albums.first().photos.map { it.uri }) },
+                                    onOpen = {
+                                        if (selectionMode) toggleUris(albums.first().photos.map { it.uri })
+                                        else onOpenAlbum(albums.first())
+                                    }
+                                )
+                                albums.drop(1).chunked(2).forEach { pair ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        pair.forEach { album ->
+                                            TrashAlbumCard(
+                                                album, Modifier.weight(1f), wide = false,
+                                                selected = album.photos.all { it.uri in selectedUris },
+                                                onSelect = { toggleUris(album.photos.map { it.uri }) },
+                                                onOpen = {
+                                                    if (selectionMode) toggleUris(album.photos.map { it.uri })
+                                                    else onOpenAlbum(album)
+                                                }
+                                            )
                                         }
-                                    )
-                                    albums.drop(1).chunked(2).forEach { pair ->
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            pair.forEach { album ->
-                                                TrashAlbumCard(
-                                                    album, Modifier.weight(1f), wide = false,
-                                                    selected = album.photos.all { it.uri in selectedUris },
-                                                    onSelect = { toggleUris(album.photos.map { it.uri }) },
-                                                    onOpen = {
-                                                        if (selectionMode) toggleUris(album.photos.map { it.uri })
-                                                        else onOpenAlbum(album)
-                                                    }
-                                                )
-                                            }
-                                            if (pair.size == 1) Spacer(Modifier.weight(1f))
-                                        }
+                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                                     }
                                 }
                             }
                         }
                     }
 
-                    if (selectedTab != "albums") {
-                        item {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.weight(1f))
-                                Text("${photos.size}장", color = Muted, fontSize = 12.sp)
-                            }
-                        }
-                        if (photos.isEmpty()) {
-                            item { Text("휴지통에 보관된 사진이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
-                        } else {
-                            items(photos.chunked(3)) { rowPhotos ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    rowPhotos.forEach { photo ->
-                                        TrashPhotoCard(
-                                            photo, Modifier.weight(1f),
-                                            selected = photo.uri in selectedUris,
-                                            selectionMode = selectionMode,
-                                            onSelect = { toggleUris(listOf(photo.uri)) },
-                                            onOpen = { onOpenPhoto(photo) }
-                                        )
-                                    }
-                                    repeat(3 - rowPhotos.size) { Spacer(Modifier.weight(1f)) }
+                    if (selectedTab == "photos" && photos.isEmpty()) {
+                        item { Text("휴지통에 보관된 사진이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
+                    }
+                    if (selectedTab != "albums" && photos.isNotEmpty()) {
+                        items(photos.chunked(3)) { rowPhotos ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                rowPhotos.forEach { photo ->
+                                    TrashPhotoCard(
+                                        photo, Modifier.weight(1f),
+                                        selected = photo.uri in selectedUris,
+                                        selectionMode = selectionMode,
+                                        onSelect = { toggleUris(listOf(photo.uri)) },
+                                        onOpen = { onOpenPhoto(photo) }
+                                    )
                                 }
+                                repeat(3 - rowPhotos.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                     }
@@ -2483,36 +2487,6 @@ private fun RestoredPhotoTile(
             formatBytes(photo.entry.sizeBytes),
             color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-@Composable
-private fun TrashSummaryBar(totalCount: Int, totalBytes: Long, onEmptyTrash: () -> Unit) {
-    val enabled = totalCount > 0
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            "총 ${totalCount}장 · ${formatBytes(totalBytes)} · 30일 후 삭제",
-            color = if (enabled) Ink else Muted, fontSize = 12.sp,
-            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
-        )
-        Row(
-            Modifier.clip(RoundedCornerShape(50))
-                .background(if (enabled) Color(0xFFFFEEEE) else Color(0xFFF1F2F2))
-                .clickable(enabled = enabled, onClick = onEmptyTrash)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            LucideIcon("shredder", Modifier.size(13.dp), color = if (enabled) Color(0xFFC64B4B) else Muted)
-            Text("비우기", color = if (enabled) Color(0xFFC64B4B) else Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        }
     }
 }
 

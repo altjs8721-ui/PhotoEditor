@@ -1,0 +1,3015 @@
+package com.photoeditor.app
+
+import android.Manifest
+import android.location.Geocoder
+import android.app.Activity
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.content.ContentUris
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.Settings
+import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ManagedActivityResultLauncher
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.IntentSenderRequest
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.photoeditor.app.ui.theme.PhotoEditorTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.pow
+import kotlin.math.ceil
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import androidx.exifinterface.media.ExifInterface
+
+private val Ink = Color(0xFF343A40)
+private val Muted = Color(0xFF777F89)
+private val Accent = Color(0xFF5578E8)
+private val CanvasColor = Color(0xFFF7F8FA)
+
+private data class PhotoEntry(val uri: Uri, val name: String, val date: Long, val relativePath: String = "")
+private data class PhotoAlbum(val name: String, val relativePath: String, val photos: List<PhotoEntry>)
+private data class TrashPhotoEntry(
+    val uri: Uri,
+    val name: String,
+    val date: Long,
+    val relativePath: String,
+    val sizeBytes: Long,
+    val expiresAt: Long
+)
+private data class TrashAlbum(
+    val name: String,
+    val relativePath: String,
+    val photos: List<TrashPhotoEntry>
+) {
+    val sizeBytes: Long get() = photos.sumOf { it.sizeBytes }
+    val earliestExpiry: Long get() = photos.map { it.expiresAt }.filter { it > 0L }.minOrNull() ?: 0L
+}
+
+private fun TrashPhotoEntry.asPhotoEntry() = PhotoEntry(uri, name, date, relativePath)
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> String.format(Locale.getDefault(), "%.1f KB", bytes / 1024.0)
+    bytes < 1024L * 1024L * 1024L -> String.format(Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024.0))
+    else -> String.format(Locale.getDefault(), "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+}
+
+private fun trashPhotoTypeIcon(relativePath: String): String {
+    val path = relativePath.trim('/')
+    return when {
+        path.startsWith("Pictures/PhotoEditor/Upload/") || path == "Pictures/PhotoEditor/Upload" -> "minimize-2"
+        path == "Pictures/PhotoEditor" || path.startsWith("Pictures/PhotoEditor/") -> "crop"
+        else -> "camera"
+    }
+}
+
+private fun trashExpiryLabel(expiresAt: Long): String {
+    if (expiresAt <= 0L) return "만료일 미상"
+    val remaining = expiresAt - System.currentTimeMillis()
+    val days = ceil(remaining.coerceAtLeast(0L) / 86_400_000.0).toInt()
+    return if (days <= 0) "오늘 만료" else "D-$days"
+}
+
+private fun isPhotoEditorAlbumPath(relativePath: String): Boolean {
+    val path = relativePath.trim('/')
+    return path.startsWith("Pictures/PhotoEditor/") &&
+            path != "Pictures/PhotoEditor/Upload" &&
+            path != "Pictures/PhotoEditor"
+}
+private data class EditState(val rotation: Int = 0, val flipX: Boolean = false, val flipY: Boolean = false, val tiltDegrees: Float = 0f, val cropRatio: String? = null, val cropCircle: Boolean = false, val cropX: Float = 0f, val cropY: Float = 0f, val cropScale: Float = 1f, val cropContentScale: Float = 1f) {
+    val changed: Boolean get() = rotation != 0 || flipX || flipY || kotlin.math.abs(tiltDegrees) > 0.01f || cropRatio != null || cropCircle
+}
+
+private fun galleryReadPermissions(): Array<String> = when {
+    Build.VERSION.SDK_INT >= 34 -> arrayOf(
+        Manifest.permission.READ_MEDIA_IMAGES,
+        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+    )
+    Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+    else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+}
+
+private fun hasGalleryReadAccess(context: android.content.Context): Boolean {
+    val permissions = galleryReadPermissions()
+    return permissions.any {
+        context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+    }
+}
+
+private fun hasFullGalleryReadAccess(context: android.content.Context): Boolean =
+    if (Build.VERSION.SDK_INT >= 33) {
+        context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+    } else {
+        context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }
+
+private suspend fun queryDevicePhotos(context: android.content.Context): List<PhotoEntry> =
+    withContext(Dispatchers.IO) {
+        val result = mutableListOf<PhotoEntry>()
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.DATE_ADDED,
+                MediaStore.Images.Media.DATE_TAKEN,
+                MediaStore.Images.Media.RELATIVE_PATH
+            )
+        } else {
+            arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.DATE_ADDED,
+                MediaStore.Images.Media.DATE_TAKEN
+            )
+        }
+        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+        context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+            val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+            val takenColumn = cursor.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
+            val pathColumn = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idColumn)
+                val name = cursor.getString(nameColumn) ?: "사진"
+                val addedDate = cursor.getLong(dateColumn) * 1000L
+                val date = if (takenColumn >= 0 && !cursor.isNull(takenColumn) && cursor.getLong(takenColumn) > 0L)
+                    cursor.getLong(takenColumn) else addedDate
+                val uri = ContentUris.withAppendedId(collection, id)
+                val relativePath = if (pathColumn >= 0 && !cursor.isNull(pathColumn)) cursor.getString(pathColumn).orEmpty() else ""
+                result.add(PhotoEntry(uri, name, date, relativePath))
+            }
+        }
+        result
+    }
+
+private suspend fun queryTrashedPhotos(context: android.content.Context): List<TrashPhotoEntry> =
+    withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withContext emptyList()
+        val result = mutableListOf<TrashPhotoEntry>()
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.DATE_ADDED,
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.RELATIVE_PATH,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_EXPIRES,
+            MediaStore.MediaColumns.IS_TRASHED
+        )
+        val queryArgs = Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
+        }
+        context.contentResolver.query(collection, projection, queryArgs, null)?.use { cursor ->
+            val idIndex = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            val nameIndex = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+            val addedIndex = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+            val takenIndex = cursor.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
+            val pathIndex = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+            val sizeIndex = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+            val expiresIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_EXPIRES)
+            val trashedIndex = cursor.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
+            while (cursor.moveToNext()) {
+                if (trashedIndex >= 0 && cursor.getInt(trashedIndex) != 1) continue
+                val id = cursor.getLong(idIndex)
+                val added = cursor.getLong(addedIndex) * 1000L
+                val taken = if (takenIndex >= 0 && !cursor.isNull(takenIndex)) cursor.getLong(takenIndex) else 0L
+                val expires = if (expiresIndex >= 0 && !cursor.isNull(expiresIndex)) cursor.getLong(expiresIndex) * 1000L else 0L
+                result.add(
+                    TrashPhotoEntry(
+                        uri = ContentUris.withAppendedId(collection, id),
+                        name = cursor.getString(nameIndex) ?: "사진",
+                        date = taken.takeIf { it > 0L } ?: added,
+                        relativePath = if (pathIndex >= 0 && !cursor.isNull(pathIndex)) cursor.getString(pathIndex).orEmpty() else "",
+                        sizeBytes = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else 0L,
+                        expiresAt = expires
+                    )
+                )
+            }
+        }
+        result.sortedByDescending { it.expiresAt }
+    }
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            PhotoEditorTheme(darkTheme = false, dynamicColor = false) {
+                PhotoEditorApp()
+            }
+        }
+    }
+}
+
+private fun isHiddenPhotoFolder(relativePath: String, hiddenFolders: Set<String>): Boolean {
+    val path = relativePath.trim('/')
+    // PhotoEditor albums are app-managed and must remain visible even when a parent folder is hidden.
+    if (path == "Pictures/PhotoEditor" || path.startsWith("Pictures/PhotoEditor/")) return false
+    return hiddenFolders.any { folder -> path == folder || path.startsWith("$folder/") }
+}
+
+@Composable
+private fun PhotoEditorApp() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val photos = remember { mutableStateListOf<PhotoEntry>() }
+    val selected = remember { mutableStateListOf<Uri>() }
+    val hiddenPrefs = remember(context) { context.getSharedPreferences("gallery_visibility", android.content.Context.MODE_PRIVATE) }
+    var hiddenFolders by remember { mutableStateOf(hiddenPrefs.getStringSet("hidden_folders", emptySet()).orEmpty().toSet()) }
+    fun toggleHiddenFolder(path: String) {
+        val normalized = path.trim('/')
+        if (normalized == "Pictures/PhotoEditor" || normalized.startsWith("Pictures/PhotoEditor/")) return
+        val next = if (path in hiddenFolders) hiddenFolders - path else hiddenFolders + path
+        hiddenFolders = next
+        hiddenPrefs.edit().putStringSet("hidden_folders", next).apply()
+        selected.removeAll { uri -> photos.any { it.uri == uri && isHiddenPhotoFolder(it.relativePath, next) } }
+    }
+    var screen by remember { mutableStateOf("home") } // home, gallery, editAlbums, uploadAlbums, albumPhotos, trash, trashAlbumPhotos
+    var activeAlbum by remember { mutableStateOf<PhotoAlbum?>(null) }
+    var activeTrashAlbumPath by remember { mutableStateOf<String?>(null) }
+    val trashedPhotos = remember { mutableStateListOf<TrashPhotoEntry>() }
+    var trashLoading by remember { mutableStateOf(false) }
+    var trashTab by remember { mutableStateOf("all") }
+    var hasAllFilesAccess by remember {
+        mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager())
+    }
+    var pendingOpenTrash by remember { mutableStateOf(false) }
+    var selectedTrashPhoto by remember { mutableStateOf<TrashPhotoEntry?>(null) }
+    var showTrashPhotoDialog by remember { mutableStateOf(false) }
+    var showPermanentDeleteDialog by remember { mutableStateOf(false) }
+    var pendingPermanentDeleteUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingPermanentDeleteLabel by remember { mutableStateOf("사진") }
+    var pendingPermanentDeleteBytes by remember { mutableStateOf(0L) }
+    var pendingPermanentDeleteCount by remember { mutableIntStateOf(0) }
+    var permanentDeleteBatches by remember { mutableStateOf<List<List<Uri>>>(emptyList()) }
+    var permanentDeleteBatchIndex by remember { mutableIntStateOf(0) }
+    var restoreBatches by remember { mutableStateOf<List<List<Uri>>>(emptyList()) }
+    var restoreBatchIndex by remember { mutableIntStateOf(0) }
+    var moveToTrashBatches by remember { mutableStateOf<List<List<Uri>>>(emptyList()) }
+    var moveToTrashBatchIndex by remember { mutableIntStateOf(0) }
+    var advanceEditorAfterTrash by remember { mutableStateOf(false) }
+    var clearAlbumSelectionAfterTrash by remember { mutableStateOf(false) }
+    var editorQueue by remember { mutableStateOf<List<PhotoEntry>>(emptyList()) }
+    var editorIndex by remember { mutableIntStateOf(0) }
+    var activeEditAlbumPath by remember { mutableStateOf<String?>(null) }
+    var pendingAlbumName by remember { mutableStateOf("") }
+    var pendingAlbumDateLabel by remember { mutableStateOf("") }
+    var pendingAlbumLocationLabel by remember { mutableStateOf("위치 정보 없음") }
+    var pendingQueueForAlbum by remember { mutableStateOf<List<PhotoEntry>>(emptyList()) }
+    var showNewAlbumDialog by remember { mutableStateOf(false) }
+    var albumManagementMode by remember { mutableStateOf(false) }
+    val selectedAlbumPaths = remember { mutableStateListOf<String>() }
+    var showRenameAlbumDialog by remember { mutableStateOf(false) }
+    var renameAlbumName by remember { mutableStateOf("") }
+    var renameAlbumLocationLabel by remember { mutableStateOf("위치 정보 없음") }
+    var showDeleteAlbumDialog by remember { mutableStateOf(false) }
+    var showExitDialog by remember { mutableStateOf(false) }
+    var exitSaveRequested by remember { mutableStateOf(false) }
+    var infoMessage by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
+    var pullDistance by remember { mutableFloatStateOf(0f) }
+    val gridState = rememberLazyGridState()
+    val density = LocalDensity.current
+    val refreshThreshold = with(density) { 72.dp.toPx() }
+    // Declare permission state before the nested-scroll connection captures it.
+    var hasGalleryAccess by remember { mutableStateOf(hasGalleryReadAccess(context)) }
+    var hasFullGalleryAccess by remember { mutableStateOf(hasFullGalleryReadAccess(context)) }
+
+    val pullRefreshConnection = remember(hasGalleryAccess, refreshing, refreshThreshold) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (hasGalleryAccess && !refreshing && gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 && available.y > 0f) {
+                    pullDistance = (pullDistance + available.y).coerceAtMost(refreshThreshold * 1.5f)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
+                val shouldRefresh = pullDistance >= refreshThreshold && hasGalleryAccess && !refreshing
+                pullDistance = 0f
+                if (shouldRefresh) {
+                    scope.launch {
+                        refreshing = true
+                        val found = queryDevicePhotos(context)
+                        photos.clear()
+                        photos.addAll(found)
+                        refreshing = false
+                    }
+                }
+                return androidx.compose.ui.unit.Velocity.Zero
+            }
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasGalleryAccess = hasGalleryReadAccess(context)
+        hasFullGalleryAccess = hasFullGalleryReadAccess(context)
+    }
+
+    fun suggestedAlbumName(entries: List<PhotoEntry>): Pair<String, String> {
+        val dates = entries.map { it.date }.filter { it > 0L }.sorted()
+        if (dates.isEmpty()) return "새 편집 앨범" to "촬영 날짜 정보 없음"
+        val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        val first = formatter.format(Date(dates.first()))
+        val last = formatter.format(Date(dates.last()))
+        val name = if (first == last) first else "$first~${SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date(dates.last()))}"
+        val label = if (first == last) first else "$first ~ $last"
+        return name to label
+    }
+
+    suspend fun resolveAlbumLocation(entries: List<PhotoEntry>): String =
+        withContext(Dispatchers.IO) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext "위치 정보 없음"
+            val resolver = context.contentResolver
+            for (entry in entries) {
+                val coordinate = runCatching {
+                    val originalUri = MediaStore.setRequireOriginal(entry.uri)
+                    resolver.openInputStream(originalUri)?.use { input ->
+                        val exif = ExifInterface(input)
+                        val values = exif.latLong
+                        if (values != null && values.size >= 2) values else null
+                    }
+                }.getOrNull() ?: continue
+
+                val address = runCatching {
+                    if (!Geocoder.isPresent()) return@runCatching null
+                    @Suppress("DEPRECATION")
+                    Geocoder(context, Locale.getDefault())
+                        .getFromLocation(coordinate[0], coordinate[1], 1)
+                        ?.firstOrNull()
+                        ?.let { place ->
+                            place.locality
+                                ?: place.subAdminArea
+                                ?: place.adminArea
+                                ?: place.countryName
+                        }
+                }.getOrNull()
+                if (!address.isNullOrBlank()) return@withContext address
+            }
+            "위치 정보 없음"
+        }
+
+    suspend fun showAlbumSetup(queue: List<PhotoEntry>) {
+        editorQueue = queue
+        editorIndex = 0
+        val (name, dateLabel) = suggestedAlbumName(queue)
+        pendingAlbumName = name
+        pendingAlbumDateLabel = dateLabel
+        pendingAlbumLocationLabel = resolveAlbumLocation(queue)
+        showNewAlbumDialog = true
+    }
+
+    val mediaLocationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val queue = pendingQueueForAlbum
+        if (queue.isNotEmpty()) {
+            scope.launch {
+                if (granted) {
+                    showAlbumSetup(queue)
+                } else {
+                    editorQueue = queue
+                    editorIndex = 0
+                    val (name, dateLabel) = suggestedAlbumName(queue)
+                    pendingAlbumName = name
+                    pendingAlbumDateLabel = dateLabel
+                    pendingAlbumLocationLabel = "위치 권한 없음"
+                    showNewAlbumDialog = true
+                }
+            }
+        }
+    }
+
+    fun startEditingSelectedPhotos() {
+        val queue = selected.mapNotNull { uri -> photos.firstOrNull { it.uri == uri } }
+        if (queue.isEmpty()) return
+        pendingQueueForAlbum = queue
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            context.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) != PackageManager.PERMISSION_GRANTED
+        ) {
+            mediaLocationPermissionLauncher.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
+        } else {
+            scope.launch { showAlbumSetup(queue) }
+        }
+    }
+
+    fun uniqueAlbumPath(name: String): String {
+        val base = "${Environment.DIRECTORY_PICTURES}/PhotoEditor/"
+        val safe = name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "").ifBlank { "새 편집 앨범" }
+        val existing = photos.map { it.relativePath }.toSet()
+        var candidateName = safe
+        var suffix = 2
+        while ("$base$candidateName/" in existing) {
+            candidateName = "$safe ($suffix)"
+            suffix++
+        }
+        return "$base$candidateName/"
+    }
+
+    fun refreshPhotos() {
+        scope.launch {
+            val refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
+            photos.clear()
+            photos.addAll(refreshed)
+        }
+    }
+
+    fun refreshTrash() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            trashedPhotos.clear()
+            return
+        }
+        scope.launch {
+            trashLoading = true
+            val found = runCatching { queryTrashedPhotos(context) }.getOrElse {
+                infoMessage = "휴지통을 불러오지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
+                emptyList()
+            }
+            trashedPhotos.clear()
+            trashedPhotos.addAll(found)
+            trashLoading = false
+        }
+    }
+
+    fun renameAlbum(album: PhotoAlbum, newName: String) {
+        val safeName = newName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "")
+        if (safeName.isBlank()) {
+            infoMessage = "앨범명을 입력해 주세요."
+            return
+        }
+        scope.launch {
+            val base = "${Environment.DIRECTORY_PICTURES}/PhotoEditor/"
+            val targetName = run {
+                val existingNames = photos
+                    .filter { it.relativePath.startsWith(base) && it.relativePath != album.relativePath }
+                    .map { it.relativePath.trimEnd('/').substringAfterLast('/') }
+                    .toSet()
+                var candidate = safeName
+                var suffix = 2
+                while (candidate in existingNames) {
+                    candidate = "$safeName ($suffix)"
+                    suffix++
+                }
+                candidate
+            }
+            val newPath = "$base$targetName/"
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val resolver = context.contentResolver
+                    val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    val projection = arrayOf(MediaStore.Images.Media._ID)
+                    resolver.query(collection, projection,
+                        "${MediaStore.Images.Media.RELATIVE_PATH} = ?",
+                        arrayOf(album.relativePath), null)?.use { cursor ->
+                        val idIndex = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                        while (cursor.moveToNext()) {
+                            val uri = ContentUris.withAppendedId(collection, cursor.getLong(idIndex))
+                            val values = ContentValues().apply { put(MediaStore.Images.Media.RELATIVE_PATH, newPath) }
+                            resolver.update(uri, values, null, null)
+                        }
+                    }
+                }
+            }
+            if (result.isSuccess) {
+                albumManagementMode = false
+                selectedAlbumPaths.clear()
+                refreshPhotos()
+            } else {
+                infoMessage = "앨범명을 변경하지 못했습니다: ${result.exceptionOrNull()?.message ?: "알 수 없는 오류"}"
+            }
+        }
+    }
+
+    fun advanceEditorQueue() {
+        editorIndex++
+        if (editorIndex >= editorQueue.size) {
+            editorQueue = emptyList()
+            editorIndex = 0
+            activeEditAlbumPath = null
+        }
+    }
+
+    var moveToTrashLauncherRef: ManagedActivityResultLauncher<IntentSenderRequest, ActivityResult>? = null
+    val moveToTrashLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val nextIndex = moveToTrashBatchIndex + 1
+            if (nextIndex < moveToTrashBatches.size) {
+                moveToTrashBatchIndex = nextIndex
+                runCatching {
+                    val request = MediaStore.createTrashRequest(
+                        context.contentResolver,
+                        moveToTrashBatches[nextIndex],
+                        true
+                    )
+                    moveToTrashLauncherRef?.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                }.onFailure {
+                    moveToTrashBatches = emptyList()
+                    advanceEditorAfterTrash = false
+                    clearAlbumSelectionAfterTrash = false
+                    infoMessage = "휴지통으로 이동하지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
+                    refreshPhotos()
+                    refreshTrash()
+                }
+            } else {
+                val shouldAdvance = advanceEditorAfterTrash
+                val shouldClearAlbumSelection = clearAlbumSelectionAfterTrash
+                moveToTrashBatches = emptyList()
+                moveToTrashBatchIndex = 0
+                advanceEditorAfterTrash = false
+                clearAlbumSelectionAfterTrash = false
+                refreshPhotos()
+                refreshTrash()
+                if (shouldAdvance && editorQueue.isNotEmpty()) advanceEditorQueue()
+                if (shouldClearAlbumSelection) {
+                    albumManagementMode = false
+                    selectedAlbumPaths.clear()
+                }
+            }
+        } else {
+            moveToTrashBatches = emptyList()
+            moveToTrashBatchIndex = 0
+            advanceEditorAfterTrash = false
+            clearAlbumSelectionAfterTrash = false
+            refreshTrash()
+        }
+    }
+    moveToTrashLauncherRef = moveToTrashLauncher
+
+    var restoreLauncherRef: ManagedActivityResultLauncher<IntentSenderRequest, ActivityResult>? = null
+    val restoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val nextIndex = restoreBatchIndex + 1
+            if (nextIndex < restoreBatches.size) {
+                restoreBatchIndex = nextIndex
+                runCatching {
+                    val request = MediaStore.createTrashRequest(context.contentResolver, restoreBatches[nextIndex], false)
+                    restoreLauncherRef?.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                }.onFailure {
+                    restoreBatches = emptyList()
+                    infoMessage = "사진을 복원하지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
+                    refreshTrash()
+                }
+            } else {
+                restoreBatches = emptyList()
+                restoreBatchIndex = 0
+                refreshTrash()
+                refreshPhotos()
+            }
+        } else {
+            restoreBatches = emptyList()
+            restoreBatchIndex = 0
+            refreshTrash()
+        }
+    }
+    restoreLauncherRef = restoreLauncher
+
+    var permanentDeleteLauncherRef: ManagedActivityResultLauncher<IntentSenderRequest, ActivityResult>? = null
+    val permanentDeleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val nextIndex = permanentDeleteBatchIndex + 1
+            if (nextIndex < permanentDeleteBatches.size) {
+                permanentDeleteBatchIndex = nextIndex
+                runCatching {
+                    val request = MediaStore.createDeleteRequest(context.contentResolver, permanentDeleteBatches[nextIndex])
+                    permanentDeleteLauncherRef?.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                }.onFailure {
+                    permanentDeleteBatches = emptyList()
+                    pendingPermanentDeleteUris = emptyList()
+                    infoMessage = "영구 삭제 요청을 실행하지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
+                    refreshTrash()
+                }
+            } else {
+                permanentDeleteBatches = emptyList()
+                permanentDeleteBatchIndex = 0
+                pendingPermanentDeleteUris = emptyList()
+                refreshTrash()
+                refreshPhotos()
+            }
+        } else {
+            permanentDeleteBatches = emptyList()
+            permanentDeleteBatchIndex = 0
+            pendingPermanentDeleteUris = emptyList()
+            refreshTrash()
+        }
+    }
+    permanentDeleteLauncherRef = permanentDeleteLauncher
+
+    fun requestMoveToTrash(uris: List<Uri>, advanceEditor: Boolean = false, clearAlbumSelection: Boolean = false) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            infoMessage = "시스템 휴지통은 Android 11 이상에서 지원됩니다. 사진은 삭제하지 않았습니다."
+            return
+        }
+        val batches = uris.distinct().chunked(2000)
+        if (batches.isEmpty()) return
+        moveToTrashBatches = batches
+        moveToTrashBatchIndex = 0
+        advanceEditorAfterTrash = advanceEditor
+        clearAlbumSelectionAfterTrash = clearAlbumSelection
+        runCatching {
+            val request = MediaStore.createTrashRequest(context.contentResolver, batches.first(), true)
+            moveToTrashLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+        }.onFailure {
+            moveToTrashBatches = emptyList()
+            advanceEditorAfterTrash = false
+            clearAlbumSelectionAfterTrash = false
+            infoMessage = "휴지통으로 이동하지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
+        }
+    }
+
+    fun requestRestore(uris: List<Uri>) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val batches = uris.distinct().chunked(2000)
+        if (batches.isEmpty()) return
+        restoreBatches = batches
+        restoreBatchIndex = 0
+        runCatching {
+            val request = MediaStore.createTrashRequest(context.contentResolver, batches.first(), false)
+            restoreLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+        }.onFailure {
+            restoreBatches = emptyList()
+            infoMessage = "사진을 복원하지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
+        }
+    }
+
+    fun requestPermanentDelete(uris: List<Uri>, label: String) {
+        val distinctUris = uris.distinct()
+        if (distinctUris.isEmpty()) return
+        val uriSet = distinctUris.toSet()
+        pendingPermanentDeleteUris = distinctUris
+        pendingPermanentDeleteLabel = label
+        pendingPermanentDeleteCount = distinctUris.size
+        pendingPermanentDeleteBytes = trashedPhotos.filter { it.uri in uriSet }.sumOf { it.sizeBytes }
+        showPermanentDeleteDialog = true
+    }
+
+    fun confirmPermanentDelete() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val batches = pendingPermanentDeleteUris.distinct().chunked(2000)
+        if (batches.isEmpty()) {
+            showPermanentDeleteDialog = false
+            return
+        }
+        permanentDeleteBatches = batches
+        permanentDeleteBatchIndex = 0
+        showPermanentDeleteDialog = false
+        runCatching {
+            val request = MediaStore.createDeleteRequest(context.contentResolver, batches.first())
+            permanentDeleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+        }.onFailure {
+            permanentDeleteBatches = emptyList()
+            infoMessage = "영구 삭제 요청을 실행하지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
+        }
+    }
+
+    val allFilesAccessLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        hasAllFilesAccess = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+        if (pendingOpenTrash) {
+            pendingOpenTrash = false
+            if (hasAllFilesAccess) {
+                screen = "trash"
+            } else {
+                infoMessage = "휴지통을 보려면 모든 파일 접근 권한을 허용해야 합니다."
+            }
+        }
+    }
+
+    fun requestAllFilesAccess() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            infoMessage = "시스템 휴지통은 Android 11 이상에서 지원됩니다."
+            return
+        }
+        if (Environment.isExternalStorageManager()) {
+            hasAllFilesAccess = true
+            screen = "trash"
+            return
+        }
+        pendingOpenTrash = true
+        val appSettings = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+            data = Uri.parse("package:${context.packageName}")
+        }
+        runCatching { allFilesAccessLauncher.launch(appSettings) }.onFailure {
+            val generalSettings = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            runCatching { allFilesAccessLauncher.launch(generalSettings) }.onFailure { error ->
+                pendingOpenTrash = false
+                infoMessage = "모든 파일 접근 설정을 열지 못했습니다: ${error.message ?: "알 수 없는 오류"}"
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasGalleryReadAccess(context)) {
+            permissionLauncher.launch(galleryReadPermissions())
+        } else {
+            hasGalleryAccess = true
+            hasFullGalleryAccess = hasFullGalleryReadAccess(context)
+        }
+    }
+
+    LaunchedEffect(hasGalleryAccess) {
+        if (hasGalleryAccess) {
+            loading = true
+            val found = queryDevicePhotos(context)
+            photos.clear()
+            photos.addAll(found)
+            loading = false
+        } else {
+            photos.clear()
+        }
+    }
+
+    LaunchedEffect(screen, hasAllFilesAccess, hasFullGalleryAccess) {
+        if (screen == "trash" && hasAllFilesAccess && hasFullGalleryAccess) refreshTrash()
+    }
+
+    val inEditor = editorQueue.isNotEmpty() && editorIndex in editorQueue.indices
+    BackHandler(enabled = inEditor) { showExitDialog = true }
+    BackHandler(enabled = !inEditor && screen != "home") {
+        screen = when (screen) {
+            "hiddenFolders" -> "settings"
+            "settings" -> "home"
+            "albumPhotos" -> if (activeAlbum?.relativePath?.startsWith("Pictures/PhotoEditor/Upload/") == true) "uploadAlbums" else "editAlbums"
+            "trashAlbumPhotos" -> "trash"
+            else -> "home"
+        }
+        selected.clear()
+    }
+
+    if (inEditor) {
+        PhotoEditorScreen(
+            photo = editorQueue[editorIndex],
+            currentIndex = editorIndex + 1,
+            totalCount = editorQueue.size,
+            onSkip = { advanceEditorQueue() },
+            onDelete = {
+                requestMoveToTrash(listOf(editorQueue[editorIndex].uri), advanceEditor = true)
+            },
+            batchAlbumPath = activeEditAlbumPath,
+            onSaved = { savedAlbumPath ->
+                if (activeEditAlbumPath == null) activeEditAlbumPath = savedAlbumPath
+                // Refresh MediaStore after each successful save so the new edit appears immediately.
+                scope.launch {
+                    val refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
+                    photos.clear()
+                    photos.addAll(refreshed)
+                }
+                advanceEditorQueue()
+            },
+            onRequestExit = { showExitDialog = true },
+            exitSaveRequested = exitSaveRequested,
+            onExitSaveComplete = { _ ->
+                // 편집 화면을 먼저 닫고 갤러리로 복귀한 뒤 목록을 새로고침한다.
+                editorQueue = emptyList()
+                editorIndex = 0
+                activeEditAlbumPath = null
+                exitSaveRequested = false
+                scope.launch {
+                    val refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
+                    photos.clear()
+                    photos.addAll(refreshed)
+                }
+            },
+            onExitSaveFailed = { message ->
+                exitSaveRequested = false
+                infoMessage = message
+            },
+            onError = { infoMessage = it }
+        )
+        if (showExitDialog) {
+            AlertDialog(
+                onDismissRequest = { showExitDialog = false },
+                title = { Text("편집을 종료할까요?") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showExitDialog = false
+                        exitSaveRequested = true
+                    }) { Text("저장") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showExitDialog = false }) { Text("취소") }
+                }
+            )
+        }
+    } else {
+        val currentDevicePhotos = photos.toList()
+        val galleryPhotos = currentDevicePhotos.filterNot { isHiddenPhotoFolder(it.relativePath, hiddenFolders) }
+        val latestGalleryPhotos = rememberUpdatedState(galleryPhotos)
+        // Include parent folders so a single selection can hide an entire tree.
+        val availableFolders = (currentDevicePhotos.flatMap { photo ->
+            val parts = photo.relativePath.trim('/').split('/').filter { it.isNotBlank() }
+            (1..parts.size).map { count -> parts.take(count).joinToString("/") }
+        } + hiddenFolders).distinct()
+            .filterNot { path -> path.trim('/') == "Pictures/PhotoEditor" || path.trim('/').startsWith("Pictures/PhotoEditor/") }
+            .sortedWith(compareBy<String> { it.lowercase(Locale.ROOT) }.thenBy { it })
+        val editedPhotos = currentDevicePhotos.filter {
+            it.relativePath.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/") &&
+                    !it.relativePath.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/")
+        }
+        val uploadPhotos = currentDevicePhotos.filter {
+            it.relativePath.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/")
+        }
+        val trashAlbums = trashedPhotos.filter { isPhotoEditorAlbumPath(it.relativePath) }
+            .groupBy { it.relativePath }
+            .map { (path, items) ->
+                TrashAlbum(path.trimEnd('/').substringAfterLast('/').ifBlank { "앨범" }, path, items.sortedByDescending { it.expiresAt })
+            }
+            .sortedByDescending { it.photos.maxOfOrNull { photo -> photo.expiresAt } ?: 0L }
+        val trashLoosePhotos = trashedPhotos.filterNot { isPhotoEditorAlbumPath(it.relativePath) }
+            .sortedByDescending { it.expiresAt }
+        fun makeAlbums(items: List<PhotoEntry>): List<PhotoAlbum> =
+            items.groupBy { it.relativePath.ifBlank { "${Environment.DIRECTORY_PICTURES}/PhotoEditor/" } }
+                .map { (path, albumPhotos) ->
+                    val folderName = path.trimEnd('/').substringAfterLast('/').ifBlank { "앨범" }
+                    PhotoAlbum(folderName, path, albumPhotos.sortedByDescending { it.date })
+                }.sortedBy { it.name }
+
+        val editAlbums = makeAlbums(editedPhotos)
+        val uploadAlbums = makeAlbums(uploadPhotos)
+
+        Scaffold(
+            containerColor = CanvasColor,
+            bottomBar = {
+                AnimatedVisibility(visible = screen == "gallery" && selected.isNotEmpty()) {
+                    Surface(color = Color.White, shadowElevation = 10.dp, shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)) {
+                        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("${selected.size}장 선택됨", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { selected.clear() }) { Text("선택 해제") }
+                            }
+                            Button(
+                                onClick = { startEditingSelectedPhotos() },
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = selected.isNotEmpty()
+                            ) { Text("새 편집 앨범 만들기") }
+                        }
+                    }
+                }
+                AnimatedVisibility(visible = screen == "editAlbums" && albumManagementMode) {
+                    Row(
+                        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AlbumManagementButton("pencil-line", "앨범명 변경", selectedAlbumPaths.size == 1, Modifier.weight(1f)) {
+                            val album = editAlbums.firstOrNull { it.relativePath == selectedAlbumPaths.firstOrNull() }
+                            if (album != null) {
+                                renameAlbumName = album.name
+                                renameAlbumLocationLabel = "위치 확인 중..."
+                                showRenameAlbumDialog = true
+                                scope.launch { renameAlbumLocationLabel = resolveAlbumLocation(album.photos) }
+                            }
+                        }
+                        AlbumManagementButton("trash", "앨범 삭제", selectedAlbumPaths.isNotEmpty(), Modifier.weight(1f)) {
+                            showDeleteAlbumDialog = true
+                        }
+                        AlbumManagementButton("scaling", "용량 조절", selectedAlbumPaths.size == 1, Modifier.weight(1f)) {
+                            infoMessage = "앨범 단위 용량 조절은 다음 단계에서 연결할 예정입니다."
+                        }
+                    }
+                }
+            }
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding)
+                    .padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 12.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().height(44.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (screen != "home" && screen != "settings" && screen != "hiddenFolders") {
+                        Box(
+                            Modifier.size(40.dp).clip(CircleShape).clickable {
+                                screen = when (screen) {
+                                    "albumPhotos" -> if (activeAlbum?.relativePath?.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/") == true) "uploadAlbums" else "editAlbums"
+                                    "trashAlbumPhotos" -> "trash"
+                                    else -> "home"
+                                }
+                                selected.clear()
+                            },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("‹", color = Ink, fontSize = 32.sp)
+                        }
+                    }
+                    Text(
+                        when (screen) {
+                            "settings" -> "설정"
+                            "hiddenFolders" -> "숨김 폴더 선택"
+                            "gallery" -> "갤러리 사진 보기"
+                            "editAlbums" -> "편집한 사진"
+                            "uploadAlbums" -> "업로드용 사진"
+                            "albumPhotos" -> activeAlbum?.let { selectedAlbum ->
+                                (editAlbums + uploadAlbums).firstOrNull { it.relativePath == selectedAlbum.relativePath }?.name ?: selectedAlbum.name
+                            } ?: "앨범"
+                            "trash" -> "휴지통"
+                            "trashAlbumPhotos" -> trashAlbums.firstOrNull { it.relativePath == activeTrashAlbumPath }?.name ?: "휴지통 앨범"
+                            else -> "PhotoEditor"
+                        },
+                        color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold
+                    )
+                    if (screen == "home") {
+                        Spacer(Modifier.weight(1f))
+                        Box(Modifier.size(44.dp).clickable { requestAllFilesAccess() }
+                            .semantics { contentDescription = "휴지통" }, contentAlignment = Alignment.Center) {
+                            LucideIcon("trash", Modifier.size(23.dp))
+                        }
+                        Box(Modifier.size(44.dp).clickable {
+                            screen = "settings"
+                            if (hasGalleryAccess) scope.launch {
+                                val found = queryDevicePhotos(context)
+                                photos.clear()
+                                photos.addAll(found)
+                            }
+                        }.semantics { contentDescription = "설정" }, contentAlignment = Alignment.Center) {
+                            LucideIcon("settings", Modifier.size(24.dp))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+
+                when (screen) {
+                    "settings" -> {
+                        Column(Modifier.fillMaxSize()) {
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE5E8EC)))
+                            Row(Modifier.fillMaxWidth().clickable { screen = "hiddenFolders" }.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                LucideIcon("eye-closed", Modifier.size(24.dp))
+                                Text("숨김 폴더 선택", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    "hiddenFolders" -> {
+                        Column(Modifier.fillMaxSize()) {
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE5E8EC)))
+                            androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize()) {
+                                items(availableFolders.size) { index ->
+                                    val folder = availableFolders[index]
+                                    val checked = folder in hiddenFolders
+                                    Row(Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Checkbox,
+                                        onValueChange = { toggleHiddenFolder(folder) }).padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        LucideIcon("folder", Modifier.size(24.dp))
+                                        Text(
+                                            if (availableFolders.count { it.substringAfterLast('/') == folder.substringAfterLast('/') } > 1) folder else folder.substringAfterLast('/'),
+                                            color = Ink, fontSize = 15.sp, modifier = Modifier.weight(1f).semantics { contentDescription = folder }
+                                        )
+                                        Checkbox(checked = checked, onCheckedChange = null)
+                                    }
+                                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE5E8EC)))
+                                }
+                            }
+                        }
+                    }
+                    "home" -> {
+                        // Main dashboard proportions: gallery 60%, edit and upload 20% each.
+                        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(
+                                Modifier.weight(3f).fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color.White)
+                                    .clickable { screen = "gallery" }
+                                    .padding(18.dp)
+                            ) {
+                                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("갤러리 사진 보기", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                                        Spacer(Modifier.weight(1f))
+                                        Text("›", color = Muted, fontSize = 30.sp)
+                                    }
+                                    Text("기기의 모든 사진을 확인하고 편집하세요.", color = Muted, fontSize = 13.sp)
+                                    if (loading) {
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator(color = Accent)
+                                        }
+                                    } else if (galleryPhotos.isEmpty()) {
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            Text("갤러리 사진 보기", color = Muted, fontSize = 14.sp)
+                                        }
+                                    } else {
+                                        LazyVerticalGrid(
+                                            columns = GridCells.Fixed(4),
+                                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            userScrollEnabled = false
+                                        ) {
+                                            items(galleryPhotos.take(8), key = { "home-${it.uri}" }) { photo ->
+                                                AlbumCoverImage(photo, Modifier.fillMaxWidth().aspectRatio(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Row(Modifier.weight(2f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Box(
+                                    Modifier.weight(1f).fillMaxHeight()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(Color.White)
+                                        .clickable { screen = "editAlbums" }
+                                        .padding(12.dp)
+                                ) {
+                                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("편집한 사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                            Spacer(Modifier.weight(1f))
+                                            Text("›", color = Muted, fontSize = 24.sp)
+                                        }
+                                        Text("${editedPhotos.size}장", color = Muted, fontSize = 11.sp)
+                                        AlbumPreviewRow(editAlbums, Modifier.weight(1f).fillMaxWidth())
+                                    }
+                                }
+                                Box(
+                                    Modifier.weight(1f).fillMaxHeight()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(Color.White)
+                                        .clickable { screen = "uploadAlbums" }
+                                        .padding(12.dp)
+                                ) {
+                                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("업로드용 사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                            Spacer(Modifier.weight(1f))
+                                            Text("›", color = Muted, fontSize = 24.sp)
+                                        }
+                                        Text("${uploadPhotos.size}장", color = Muted, fontSize = 11.sp)
+                                        AlbumPreviewRow(uploadAlbums, Modifier.weight(1f).fillMaxWidth())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "gallery" -> {
+                        if (loading) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = Accent)
+                            }
+                        } else if (galleryPhotos.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text(
+                                        if (hasGalleryAccess) "표시할 사진이 없어요" else "갤러리 사진 접근 권한이 필요해요",
+                                        color = Ink, fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        if (hasGalleryAccess) "기기에 저장된 사진이 있는지 확인해 주세요." else "모든 사진을 표시하려면 사진 접근을 허용해 주세요.",
+                                        color = Muted, fontSize = 13.sp
+                                    )
+                                    if (!hasGalleryAccess) {
+                                        Button(onClick = { permissionLauncher.launch(galleryReadPermissions()) }) { Text("갤러리 접근 허용") }
+                                    }
+                                }
+                            }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(3),
+                                state = gridState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .nestedScroll(pullRefreshConnection)
+                                    .pointerInput(gridState) {
+                                        // Android 기본 롱프레스 시간(약 500ms) 이후 드래그 선택을 시작한다.
+                                        var dragAnchorIndex: Int? = null
+
+                                        fun photoIndexAt(position: Offset): Int? {
+                                            return gridState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                                position.x >= item.offset.x &&
+                                                        position.x < item.offset.x + item.size.width &&
+                                                        position.y >= item.offset.y &&
+                                                        position.y < item.offset.y + item.size.height
+                                            }?.index
+                                        }
+
+                                        fun selectGridRange(anchorIndex: Int, currentIndex: Int) {
+                                            val photos = latestGalleryPhotos.value
+                                            val first = minOf(anchorIndex, currentIndex)
+                                            val last = maxOf(anchorIndex, currentIndex)
+
+                                            // Select every grid item between the long-pressed photo
+                                            // and the current photo, in visual reading order.
+                                            for (index in first..last) {
+                                                val photo = photos.getOrNull(index) ?: continue
+                                                if (photo.uri !in selected) {
+                                                    selected.add(photo.uri)
+                                                }
+                                            }
+                                        }
+
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = { start ->
+                                                dragAnchorIndex = photoIndexAt(start)
+                                                dragAnchorIndex?.let { selectGridRange(it, it) }
+                                            },
+                                            onDrag = { change, _ ->
+                                                val anchor = dragAnchorIndex
+                                                val currentIndex = photoIndexAt(change.position)
+                                                if (anchor != null && currentIndex != null) {
+                                                    selectGridRange(anchor, currentIndex)
+                                                }
+                                                change.consume()
+                                            },
+                                            onDragEnd = { dragAnchorIndex = null },
+                                            onDragCancel = { dragAnchorIndex = null }
+                                        )
+                                    },
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(galleryPhotos, key = { it.uri.toString() }) { photo ->
+                                    val number = selected.indexOf(photo.uri) + 1
+                                    PhotoThumbnail(photo, number.takeIf { it > 0 }) {
+                                        if (number > 0) selected.remove(photo.uri) else selected.add(photo.uri)
+                                    }
+                                }
+                            }
+                        }
+                        if (refreshing || pullDistance > 0f) {
+                            Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.TopCenter) {
+                                Box(Modifier.size(36.dp).background(Color.White, CircleShape), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(Modifier.size(22.dp), color = Accent, strokeWidth = 2.dp)
+                                }
+                            }
+                        }
+                    }
+                    "editAlbums", "uploadAlbums" -> {
+                        val albums = (if (screen == "editAlbums") editAlbums else uploadAlbums)
+                            .sortedByDescending { it.photos.maxOfOrNull { photo -> photo.date } ?: 0L }
+                        if (albums.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    if (screen == "editAlbums") "편집한 사진 앨범이 아직 없어요." else "업로드용 사진 앨범이 아직 없어요.",
+                                    color = Muted, fontSize = 14.sp
+                                )
+                            }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(albums.size, key = { albums[it].relativePath }, span = { index ->
+                                    androidx.compose.foundation.lazy.grid.GridItemSpan(if (index % 3 == 0) 2 else 1)
+                                }) { index ->
+                                    val album = albums[index]
+                                    val wide = index % 3 == 0
+                                    val isAlbumSelected = album.relativePath in selectedAlbumPaths
+                                    Column(
+                                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                            .background(if (isAlbumSelected) Color(0xFFEAF0FF) else Color.White)
+                                            .pointerInput(album.relativePath, albumManagementMode) {
+                                                detectTapGestures(
+                                                    onLongPress = {
+                                                        if (screen == "editAlbums") {
+                                                            albumManagementMode = true
+                                                            if (album.relativePath !in selectedAlbumPaths) selectedAlbumPaths.add(album.relativePath)
+                                                        }
+                                                    },
+                                                    onTap = {
+                                                        if (screen == "editAlbums" && albumManagementMode) {
+                                                            if (album.relativePath in selectedAlbumPaths) selectedAlbumPaths.remove(album.relativePath)
+                                                            else selectedAlbumPaths.add(album.relativePath)
+                                                            if (selectedAlbumPaths.isEmpty()) albumManagementMode = false
+                                                        } else {
+                                                            activeAlbum = album
+                                                            screen = "albumPhotos"
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            .then(if (isAlbumSelected) Modifier.border(2.dp, Accent, RoundedCornerShape(14.dp)) else Modifier)
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
+                                        BentoAlbumCover(album.photos, Modifier.fillMaxWidth().aspectRatio(if (wide) 1.8f else 1f))
+                                        Text(album.name, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${album.photos.size}장", color = Muted, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "albumPhotos" -> {
+                        val album = activeAlbum
+                        if (album == null || album.photos.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("표시할 사진이 없어요.", color = Muted, fontSize = 14.sp)
+                            }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(3),
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(album.photos, key = { it.uri.toString() }) { photo ->
+                                    PhotoThumbnail(photo, null) { }
+                                }
+                            }
+                        }
+                    }
+                    "trash" -> {
+                        when {
+                            Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("시스템 휴지통은 Android 11 이상에서 사용할 수 있어요.", color = Muted, fontSize = 14.sp)
+                                }
+                            }
+                            !hasAllFilesAccess -> {
+                                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center) {
+                                    Text("휴지통을 보려면 모든 파일 접근 권한이 필요해요.", color = Ink, fontWeight = FontWeight.SemiBold)
+                                    Spacer(Modifier.height(12.dp))
+                                    Button(onClick = { requestAllFilesAccess() }) { Text("권한 설정 열기") }
+                                }
+                            }
+                            !hasFullGalleryAccess -> {
+                                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center) {
+                                    Text("휴지통의 모든 사진을 조회하려면 사진 전체 접근 권한이 필요해요.", color = Ink, fontWeight = FontWeight.SemiBold)
+                                    Spacer(Modifier.height(12.dp))
+                                    Button(onClick = { permissionLauncher.launch(galleryReadPermissions()) }) { Text("사진 전체 접근 허용") }
+                                }
+                            }
+                            trashLoading -> {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(color = Accent)
+                                }
+                            }
+                            else -> {
+                                TrashScreenContent(
+                                    allPhotos = trashedPhotos.toList(),
+                                    albums = trashAlbums,
+                                    loosePhotos = trashLoosePhotos,
+                                    selectedTab = trashTab,
+                                    onTabChange = { trashTab = it },
+                                    onEmpty = { requestPermanentDelete(trashedPhotos.map { it.uri }, "휴지통 전체") },
+                                    onOpenAlbum = { album ->
+                                        activeTrashAlbumPath = album.relativePath
+                                        screen = "trashAlbumPhotos"
+                                    },
+                                    onRestoreAlbum = { album -> requestRestore(album.photos.map { it.uri }) },
+                                    onDeleteAlbum = { album -> requestPermanentDelete(album.photos.map { it.uri }, "${album.name} 앨범") },
+                                    onOpenPhoto = { photo ->
+                                        selectedTrashPhoto = photo
+                                        showTrashPhotoDialog = true
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    "trashAlbumPhotos" -> {
+                        val album = trashAlbums.firstOrNull { it.relativePath == activeTrashAlbumPath }
+                        if (album == null || album.photos.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("휴지통에서 앨범 사진을 찾을 수 없어요.", color = Muted, fontSize = 14.sp)
+                            }
+                        } else {
+                            Column(Modifier.fillMaxSize()) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("${album.photos.size}장 · ${formatBytes(album.sizeBytes)}", color = Muted, fontSize = 12.sp,
+                                        modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { requestRestore(album.photos.map { it.uri }) }) { Text("앨범 복원") }
+                                    TextButton(onClick = { requestPermanentDelete(album.photos.map { it.uri }, "${album.name} 앨범") }) {
+                                        Text("영구 삭제", color = Color(0xFFC65C5C))
+                                    }
+                                }
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(3),
+                                    modifier = Modifier.fillMaxSize(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(album.photos, key = { it.uri.toString() }) { photo ->
+                                        TrashPhotoCard(photo, Modifier.fillMaxWidth()) {
+                                            selectedTrashPhoto = photo
+                                            showTrashPhotoDialog = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (showNewAlbumDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewAlbumDialog = false; editorQueue = emptyList(); editorIndex = 0; activeEditAlbumPath = null },
+            title = { Text("앨범명 설정") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = pendingAlbumName,
+                        onValueChange = { pendingAlbumName = it },
+                        singleLine = true,
+                        label = { Text("앨범명") }
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LucideIcon("calendar-days", Modifier.size(17.dp), color = Muted)
+                        Text(pendingAlbumDateLabel, color = Muted, fontSize = 12.sp)
+                        Spacer(Modifier.weight(1f))
+                        LucideIcon("map-pinned", Modifier.size(17.dp), color = Muted)
+                        Text(pendingAlbumLocationLabel, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val safeName = pendingAlbumName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "")
+                    if (safeName.isBlank()) {
+                        infoMessage = "앨범명을 입력해 주세요."
+                    } else {
+                        activeEditAlbumPath = uniqueAlbumPath(safeName)
+                        showNewAlbumDialog = false
+                        selected.clear()
+                    }
+                }) { Text("확인") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewAlbumDialog = false; editorQueue = emptyList(); editorIndex = 0; activeEditAlbumPath = null }) { Text("취소") }
+            }
+        )
+    }
+
+    if (showRenameAlbumDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameAlbumDialog = false },
+            title = { Text("앨범명 변경") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = renameAlbumName,
+                        onValueChange = { renameAlbumName = it },
+                        singleLine = true
+                    )
+                    val selectedPath = selectedAlbumPaths.firstOrNull()
+                    val albumPhotosForRename = photos.filter { it.relativePath == selectedPath }
+                    val dateInfo = if (albumPhotosForRename.isNotEmpty()) {
+                        suggestedAlbumName(albumPhotosForRename).second
+                    } else ""
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LucideIcon("calendar-days", Modifier.size(17.dp), color = Muted)
+                        Text(dateInfo, color = Muted, fontSize = 12.sp)
+                        Spacer(Modifier.weight(1f))
+                        LucideIcon("map-pinned", Modifier.size(17.dp), color = Muted)
+                        Text(renameAlbumLocationLabel, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val selectedPath = selectedAlbumPaths.firstOrNull()
+                    val albumPhotosForRename = photos.filter { it.relativePath == selectedPath }
+                    if (selectedPath != null && albumPhotosForRename.isNotEmpty()) {
+                        val albumName = selectedPath.trimEnd('/').substringAfterLast('/')
+                        renameAlbum(PhotoAlbum(albumName, selectedPath, albumPhotosForRename), renameAlbumName)
+                    }
+                    showRenameAlbumDialog = false
+                }) { Text("변경") }
+            },
+            dismissButton = { TextButton(onClick = { showRenameAlbumDialog = false }) { Text("취소") } }
+        )
+    }
+
+    if (showDeleteAlbumDialog) {
+        val targetAlbums = selectedAlbumPaths.mapNotNull { path ->
+            val albumPhotosForDelete = photos.filter { it.relativePath == path }
+            if (albumPhotosForDelete.isEmpty()) null
+            else PhotoAlbum(path.trimEnd('/').substringAfterLast('/'), path, albumPhotosForDelete)
+        }
+        AlertDialog(
+            onDismissRequest = { showDeleteAlbumDialog = false },
+            title = { Text(if (targetAlbums.size == 1) "${targetAlbums.first().name}을 정말로 삭제하시겠습니까?" else "선택한 ${targetAlbums.size}개 앨범을 정말로 삭제하시겠습니까?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteAlbumDialog = false
+                    requestMoveToTrash(targetAlbums.flatMap { it.photos.map(PhotoEntry::uri) }, clearAlbumSelection = true)
+                }) { Text("삭제", color = Color(0xFFC65C5C)) }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteAlbumDialog = false }) { Text("취소") } }
+        )
+    }
+
+    if (showTrashPhotoDialog) {
+        val photo = selectedTrashPhoto
+        if (photo != null) {
+            AlertDialog(
+                onDismissRequest = { showTrashPhotoDialog = false; selectedTrashPhoto = null },
+                title = { Text(photo.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(photo.relativePath.ifBlank { "저장 위치 정보 없음" }, color = Muted, fontSize = 12.sp)
+                        Text("${formatBytes(photo.sizeBytes)} · ${trashExpiryLabel(photo.expiresAt)}", color = Muted, fontSize = 12.sp)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showTrashPhotoDialog = false
+                        selectedTrashPhoto = null
+                        requestRestore(listOf(photo.uri))
+                    }) { Text("복원") }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = {
+                            showTrashPhotoDialog = false
+                            selectedTrashPhoto = null
+                            requestPermanentDelete(listOf(photo.uri), "사진")
+                        }) { Text("영구 삭제", color = Color(0xFFC65C5C)) }
+                        TextButton(onClick = { showTrashPhotoDialog = false; selectedTrashPhoto = null }) { Text("닫기") }
+                    }
+                }
+            )
+        }
+    }
+
+    if (showPermanentDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showPermanentDeleteDialog = false },
+            title = { Text("영구 삭제하시겠습니까?") },
+            text = {
+                Text("${pendingPermanentDeleteLabel} ${pendingPermanentDeleteCount}개 · ${formatBytes(pendingPermanentDeleteBytes)}\n영구 삭제한 사진은 복원할 수 없습니다.")
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmPermanentDelete() }) { Text("영구 삭제", color = Color(0xFFC65C5C)) }
+            },
+            dismissButton = { TextButton(onClick = { showPermanentDeleteDialog = false }) { Text("취소") } }
+        )
+    }
+
+    infoMessage?.let { message ->
+        AlertDialog(onDismissRequest = { infoMessage = null }, title = { Text("안내") }, text = { Text(message) }, confirmButton = { TextButton(onClick = { infoMessage = null }) { Text("확인") } })
+    }
+}
+
+@Composable
+private fun TrashScreenContent(
+    allPhotos: List<TrashPhotoEntry>,
+    albums: List<TrashAlbum>,
+    loosePhotos: List<TrashPhotoEntry>,
+    selectedTab: String,
+    onTabChange: (String) -> Unit,
+    onEmpty: () -> Unit,
+    onOpenAlbum: (TrashAlbum) -> Unit,
+    onRestoreAlbum: (TrashAlbum) -> Unit,
+    onDeleteAlbum: (TrashAlbum) -> Unit,
+    onOpenPhoto: (TrashPhotoEntry) -> Unit
+) {
+    val totalBytes = allPhotos.sumOf { it.sizeBytes }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 20.dp)
+    ) {
+        item {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White).padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("휴지통", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("${allPhotos.size}장 · ${formatBytes(totalBytes)}", color = Muted, fontSize = 13.sp)
+                    Text("휴지통의 사진은 시스템 보관 기간이 지나면 자동 삭제됩니다.", color = Muted, fontSize = 11.sp)
+                }
+                TextButton(onClick = onEmpty, enabled = allPhotos.isNotEmpty()) {
+                    Text("비우기", color = if (allPhotos.isNotEmpty()) Color(0xFFC65C5C) else Muted)
+                }
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TrashFilterTab("전체 ${allPhotos.size}", selectedTab == "all", Modifier.weight(1f)) { onTabChange("all") }
+                TrashFilterTab("앨범 ${albums.size}", selectedTab == "albums", Modifier.weight(1f)) { onTabChange("albums") }
+                TrashFilterTab("사진 ${loosePhotos.size}", selectedTab == "photos", Modifier.weight(1f)) { onTabChange("photos") }
+            }
+        }
+        if (selectedTab != "photos") {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("앨범", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.weight(1f))
+                    Text("${albums.size}개", color = Muted, fontSize = 12.sp)
+                }
+            }
+            if (albums.isEmpty()) {
+                item { Text("휴지통에 보관된 앨범이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
+            } else {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TrashAlbumCard(albums.first(), Modifier.fillMaxWidth(), wide = true,
+                            onOpen = { onOpenAlbum(albums.first()) },
+                            onRestore = { onRestoreAlbum(albums.first()) },
+                            onDelete = { onDeleteAlbum(albums.first()) })
+                        albums.drop(1).chunked(2).forEach { pair ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                pair.forEach { album ->
+                                    TrashAlbumCard(album, Modifier.weight(1f), wide = false,
+                                        onOpen = { onOpenAlbum(album) },
+                                        onRestore = { onRestoreAlbum(album) },
+                                        onDelete = { onDeleteAlbum(album) })
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (selectedTab != "albums") {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.weight(1f))
+                    Text("${loosePhotos.size}장", color = Muted, fontSize = 12.sp)
+                }
+            }
+            if (loosePhotos.isEmpty()) {
+                item { Text("휴지통에 보관된 사진이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
+            } else {
+                items(loosePhotos.chunked(3)) { rowPhotos ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        rowPhotos.forEach { photo ->
+                            TrashPhotoCard(photo, Modifier.weight(1f)) { onOpenPhoto(photo) }
+                        }
+                        repeat(3 - rowPhotos.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+        if (allPhotos.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
+                    Text("휴지통이 비어 있어요.", color = Muted, fontSize = 14.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrashFilterTab(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Color(0xFFEAF0FF) else Color.White)
+            .border(if (selected) 1.dp else 0.dp, if (selected) Accent else Color.Transparent, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick).padding(vertical = 11.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = if (selected) Accent else Ink, fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun TrashAlbumCard(
+    album: TrashAlbum,
+    modifier: Modifier = Modifier,
+    wide: Boolean,
+    onOpen: () -> Unit,
+    onRestore: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Column(
+        modifier.clip(RoundedCornerShape(14.dp)).background(Color.White).clickable(onClick = onOpen).padding(9.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        BentoAlbumCover(album.photos.map { it.asPhotoEntry() },
+            Modifier.fillMaxWidth().height(if (wide) 150.dp else 112.dp))
+        Text(album.name, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("${album.photos.size}장 · ${formatBytes(album.sizeBytes)} · ${trashExpiryLabel(album.earliestExpiry)}",
+            color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(32.dp).clickable(onClick = onRestore), contentAlignment = Alignment.Center) {
+                LucideIcon("restore", Modifier.size(18.dp), color = Accent)
+            }
+            Box(Modifier.size(32.dp).clickable(onClick = onDelete), contentAlignment = Alignment.Center) {
+                LucideIcon("trash", Modifier.size(18.dp), color = Color(0xFFC65C5C))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrashPhotoCard(photo: TrashPhotoEntry, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(
+        modifier.clip(RoundedCornerShape(10.dp)).background(Color.White).clickable(onClick = onClick).padding(5.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+            AlbumCoverImage(photo.asPhotoEntry(), Modifier.fillMaxSize())
+            Box(Modifier.align(Alignment.TopStart).padding(4.dp).size(23.dp).clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.62f)), contentAlignment = Alignment.Center) {
+                LucideIcon(trashPhotoTypeIcon(photo.relativePath), Modifier.size(14.dp), color = Color.White, strokeWidth = 1.8f)
+            }
+            Text(trashExpiryLabel(photo.expiresAt),
+                Modifier.align(Alignment.TopEnd).padding(4.dp).clip(RoundedCornerShape(5.dp))
+                    .background(Color.Black.copy(alpha = 0.62f)).padding(horizontal = 5.dp, vertical = 2.dp),
+                color = Color.White, fontSize = 9.sp)
+        }
+        Text(photo.name, color = Ink, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(formatBytes(photo.sizeBytes), color = Muted, fontSize = 9.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun AlbumManagementButton(
+    icon: String,
+    label: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier.height(76.dp).clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = if (enabled) 0.78f else 0.42f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 9.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        LucideIcon(icon, Modifier.size(23.dp), color = if (enabled) Ink else Muted.copy(alpha = 0.45f))
+        Spacer(Modifier.height(5.dp))
+        Text(label, color = if (enabled) Ink else Muted.copy(alpha = 0.45f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun AlbumCoverImage(photo: PhotoEntry?, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    var bitmap by remember(photo?.uri) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(photo?.uri) {
+        bitmap = if (photo == null) null else withContext(Dispatchers.IO) { decodeBitmap(context, photo.uri, 420) }
+    }
+    Box(modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFFE5E8EC)), contentAlignment = Alignment.Center) {
+        bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+    }
+}
+
+@Composable
+private fun AlbumPreviewRow(albums: List<PhotoAlbum>, modifier: Modifier = Modifier) {
+    val previews = albums.sortedByDescending { it.photos.maxOfOrNull { photo -> photo.date } ?: 0L }.take(3)
+    if (previews.isEmpty()) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Text("앨범 없음", color = Muted, fontSize = 11.sp)
+        }
+        return
+    }
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        BentoPreviewTile(previews.getOrNull(0), Modifier.weight(1.6f).fillMaxHeight())
+        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BentoPreviewTile(previews.getOrNull(1), Modifier.weight(1f).fillMaxWidth())
+            BentoPreviewTile(previews.getOrNull(2), Modifier.weight(1f).fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun BentoPreviewTile(album: PhotoAlbum?, modifier: Modifier = Modifier) {
+    Box(modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xFFE5E8EC))) {
+        if (album != null) {
+            AlbumCoverImage(album.photos.firstOrNull(), Modifier.matchParentSize())
+            Text(album.name, modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.5f)).padding(horizontal = 4.dp, vertical = 2.dp),
+                color = Color.White, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun BentoAlbumCover(photos: List<PhotoEntry>, modifier: Modifier = Modifier) {
+    Row(modifier.clip(RoundedCornerShape(14.dp)), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        when (photos.size) {
+            0, 1 -> AlbumCoverImage(photos.firstOrNull(), Modifier.fillMaxSize())
+            2 -> {
+                AlbumCoverImage(photos[0], Modifier.weight(1f).fillMaxHeight())
+                AlbumCoverImage(photos[1], Modifier.weight(1f).fillMaxHeight())
+            }
+            else -> {
+                AlbumCoverImage(photos[0], Modifier.weight(1.6f).fillMaxHeight())
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AlbumCoverImage(photos[1], Modifier.weight(1f).fillMaxWidth())
+                    AlbumCoverImage(photos[2], Modifier.weight(1f).fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoThumbnail(photo: PhotoEntry, selectedNumber: Int?, onClick: () -> Unit) {
+    val context = LocalContext.current
+    var bitmap by remember(photo.uri) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(photo.uri) {
+        bitmap = withContext(Dispatchers.IO) { decodeBitmap(context, photo.uri, 420) }
+    }
+    Column(Modifier.clickable(onClick = onClick)) {
+        Box(Modifier.fillMaxWidth().height(116.dp).clip(RoundedCornerShape(7.dp)).background(Color(0xFFE5E8EC)).then(if (selectedNumber != null) Modifier.border(2.dp, Accent, RoundedCornerShape(7.dp)) else Modifier)) {
+            bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            if (selectedNumber != null) Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(24.dp).clip(CircleShape).background(Accent), contentAlignment = Alignment.Center) {
+                Text(selectedNumber.toString(), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoEditorScreen(
+    photo: PhotoEntry,
+    currentIndex: Int,
+    totalCount: Int,
+    onSkip: () -> Unit,
+    onDelete: () -> Unit,
+    batchAlbumPath: String?,
+    onSaved: (String) -> Unit,
+    onRequestExit: () -> Unit,
+    exitSaveRequested: Boolean,
+    onExitSaveComplete: (String?) -> Unit,
+    onExitSaveFailed: (String) -> Unit,
+    onError: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    var original by remember(photo.uri) { mutableStateOf<Bitmap?>(null) }
+    var history by remember(photo.uri) { mutableStateOf(listOf(EditState())) }
+    var historyIndex by remember(photo.uri) { mutableIntStateOf(0) }
+    // A complete slider drag is one undoable edit, regardless of how many
+    // intermediate degree values are emitted while the finger moves.
+    var tiltGestureStart by remember(photo.uri) { mutableStateOf<EditState?>(null) }
+    var cropGestureStart by remember(photo.uri) { mutableStateOf<EditState?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember(photo.uri) { mutableStateOf(false) }
+    var activeTool by remember { mutableStateOf<String?>(null) }
+    var cropOrientation by remember { mutableStateOf("세로") }
+    var selectedCropRatio by remember { mutableStateOf("3:4") }
+    var cropPresetInitialized by remember { mutableStateOf(false) }
+    var cropMenuStage by remember { mutableStateOf(false) }
+    // 비율 칩 목록의 스크롤 위치. 가로/세로 비율을 오가도 위치가 유지된다.
+    val cropRatioScroll = rememberScrollState()
+    val rotateIconAngle = remember { Animatable(0f) }
+    val flipIconAngle = remember { Animatable(0f) }
+    // The transformed bitmap updates immediately; these compensating layers animate
+    // the displayed photo from its previous appearance into the new transform.
+    val photoRotationCompensation = remember { Animatable(0f) }
+    val photoFlipCompensation = remember { Animatable(1f) }
+    val iconTravel = remember { Animatable(0f) }
+    val detailAlpha = remember { Animatable(0f) }
+    val toolMotion = remember { Animatable(0f) }
+    val cropCornerConverge = remember { Animatable(0f) }
+    val state = history[historyIndex]
+
+    // 시스템 뒤로가기 확인창에서 '저장'을 선택한 경우,
+    // 현재 사진에 실제 변경 사항이 있을 때만 편집본을 저장하고 종료한다.
+    LaunchedEffect(exitSaveRequested) {
+        if (exitSaveRequested) {
+            if (saving) {
+                onExitSaveFailed("사진을 저장하는 중입니다. 잠시 후 다시 시도해 주세요.")
+            } else if (state == EditState()) {
+                // 변경되지 않은 현재 사진은 편집본을 만들지 않고 원본 그대로 둔다.
+                onExitSaveComplete(null)
+            } else {
+                val source = original
+                if (source == null) {
+                    onExitSaveFailed("원본 사진을 불러오는 중입니다. 잠시 후 다시 시도해 주세요.")
+                } else {
+                    saving = true
+                    val result = withContext(Dispatchers.IO) {
+                        saveEditedCopy(context, photo, source, state, batchAlbumPath)
+                    }
+                    saving = false
+                    if (result.isSuccess) {
+                        onExitSaveComplete(result.getOrThrow().relativePath)
+                    } else {
+                        onExitSaveFailed(
+                            "편집본 저장에 실패했습니다: ${result.exceptionOrNull()?.message ?: "알 수 없는 오류"}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val latestEditState by rememberUpdatedState(state)
+    val cropMode = activeTool == "crop" && state.cropRatio != null
+    val baseState = state.copy(
+        cropRatio = null,
+        cropCircle = false,
+        cropX = 0f,
+        cropY = 0f,
+        cropScale = 1f,
+        cropContentScale = 1f
+    )
+    val cropBitmap = remember(original, baseState, state.cropRatio) {
+        original?.let {
+            applyTransforms(
+                it,
+                baseState.copy(
+                    tiltDegrees = 0f,
+                    cropRatio = if (baseState.tiltDegrees != 0f) state.cropRatio else null
+                )
+            )
+        }
+    }
+    // Tilt is deliberately excluded from bitmap generation during interactive preview.
+    // The GPU layer below handles live rotation; the full-resolution transform is applied on save.
+    val previewStateWithoutTilt = remember(state) { state.copy(tiltDegrees = 0f) }
+    val currentBitmap = if (cropMode) cropBitmap else remember(original, previewStateWithoutTilt) {
+        original?.let { applyTransforms(it, previewStateWithoutTilt) }
+    }
+
+    LaunchedEffect(photo.uri) {
+        // Every photo starts a fresh edit session. In particular, tilt is never
+        // carried over from the previously edited photo in a multi-photo queue.
+        history = listOf(EditState())
+        historyIndex = 0
+        tiltGestureStart = null
+        activeTool = null
+        cropMenuStage = false
+        iconTravel.snapTo(0f)
+        detailAlpha.snapTo(0f)
+        toolMotion.snapTo(0f)
+        rotateIconAngle.snapTo(0f)
+        original = withContext(Dispatchers.IO) { decodeBitmap(context, photo.uri, 0) }
+        if (!cropPresetInitialized) {
+            original?.let { bitmap ->
+                cropOrientation = if (bitmap.width >= bitmap.height) "가로" else "세로"
+                val candidates = if (cropOrientation == "가로") listOf("1:1" to 1f, "4:3" to 4f/3f, "5:4" to 5f/4f, "3:2" to 3f/2f, "5:3" to 5f/3f, "16:9" to 16f/9f) else listOf("1:1" to 1f, "3:4" to 3f/4f, "4:5" to 4f/5f, "2:3" to 2f/3f, "3:5" to 3f/5f, "9:16" to 9f/16f)
+                val actualRatio = bitmap.width.toFloat() / bitmap.height.toFloat()
+                selectedCropRatio = candidates.minByOrNull { kotlin.math.abs(kotlin.math.ln(actualRatio / it.second)) }?.first ?: selectedCropRatio
+                cropPresetInitialized = true
+            }
+        }
+    }
+
+    fun update(next: EditState) {
+        if (next == state) return
+        history = history.take(historyIndex + 1) + next
+        historyIndex = history.lastIndex
+    }
+
+    fun openTool(tool: String) {
+        if (activeTool == tool) {
+            scope.launch {
+                val hideOptions = launch { detailAlpha.animateTo(0f, tween(180)) }
+                val returnIcon = launch { iconTravel.animateTo(0f, tween(180)) }
+                hideOptions.join()
+                returnIcon.join()
+                activeTool = null
+            }
+            return
+        }
+        activeTool = tool
+        scope.launch {
+            iconTravel.snapTo(0f)
+            detailAlpha.snapTo(0f)
+            toolMotion.snapTo(0f)
+            if (tool == "crop") {
+                cropCornerConverge.snapTo(0f)
+                cropCornerConverge.animateTo(1f, tween(250, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                cropCornerConverge.animateTo(0f, tween(300, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+            }
+            // 고유 모션을 먼저 시작하고, 200ms 지점부터 왼쪽 이동을 겹쳐 진행한다.
+            toolMotion.animateTo(1f, tween(
+                durationMillis = when (tool) { "flip" -> 450; "crop" -> 450; else -> 500 },
+                easing = androidx.compose.animation.core.LinearEasing
+            ))
+        }
+    }
+
+    // 선택 도구별 진입 애니메이션. 아이콘 이동과 상세 옵션은 같은 타임라인에서 겹쳐 진행한다.
+    LaunchedEffect(activeTool) {
+        if (activeTool != null) {
+            iconTravel.snapTo(0f)
+            detailAlpha.snapTo(0f)
+            delay(200)
+            launch { iconTravel.animateTo(1f, tween(220)) }
+            launch { detailAlpha.animateTo(1f, tween(210)) }
+        }
+    }
+
+    val toolLabel = when (activeTool) { "flip" -> "반전"; "crop" -> "자르기"; "tilt" -> "기울기"; else -> "" }
+
+    Scaffold(containerColor = Color(0xFFF7F8FA), bottomBar = {
+        Column(
+            Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.85f))
+                .navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // 도구 상자: 흰색 15% 투명, 6dp 곡률. 선택 아이콘은 왼쪽으로 이동하며 상세 옵션을 연다.
+            BoxWithConstraints(
+                Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(6.dp))
+                    .background(Color.White.copy(alpha = 0.85f))
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+            ) {
+                val widthPx = constraints.maxWidth.toFloat()
+                val density = LocalDensity.current
+                val initialIndex = when (activeTool) { "flip" -> 1; "crop" -> 2; "tilt" -> 3; else -> 0 }
+                val startOffset = (widthPx * (initialIndex + 0.5f) / 4f - with(density) { 22.dp.toPx() }).coerceAtLeast(0f)
+                if (activeTool == null) {
+                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                        EditorToolButton("rotate", "회전", rotation = rotateIconAngle.value, onClick = {
+                            scope.launch {
+                                rotateIconAngle.snapTo(0f)
+                                photoRotationCompensation.snapTo(90f)
+                                launch { rotateIconAngle.animateTo(-90f, tween(400)) }
+                                update(state.copy(rotation = (state.rotation - 90 + 360) % 360))
+                                photoRotationCompensation.animateTo(0f, tween(400, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                            }
+                        })
+                        EditorToolButton("flip", "반전", rotationY = flipIconAngle.value, onClick = {
+                            // 반전은 하위 메뉴 없이 탭 즉시 좌우 반전만 실행한다.
+                            scope.launch {
+                                photoFlipCompensation.snapTo(-1f)
+                                update(state.copy(flipX = !state.flipX))
+                                launch {
+                                    flipIconAngle.snapTo(0f)
+                                    flipIconAngle.animateTo(180f, tween(260))
+                                    flipIconAngle.snapTo(0f)
+                                }
+                                photoFlipCompensation.animateTo(1f, tween(320, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                            }
+                        })
+                        EditorToolButton("crop", "자르기", onClick = { cropMenuStage = false; openTool("crop") })
+                        EditorToolButton("tilt", "기울기", onClick = { openTool("tilt") })
+                    }
+                } else {
+                    val offset = startOffset * (1f - iconTravel.value)
+                    // 도구별 고유 모션: 자르기는 프레임이 조여졌다 펼쳐지고,
+                    // 기울기는 수평 기준을 중심으로 좌우로 흔들린 뒤 정렬된다.
+                    val motionRotation = when (activeTool) {
+                        "tilt" -> kotlin.math.sin(toolMotion.value * Math.PI * 2.0).toFloat() * 18f
+                        else -> 0f
+                    }
+                    val pulse = if (toolMotion.value < 0.16f) 1f + 0.18f * kotlin.math.sin((toolMotion.value / 0.16f) * Math.PI).toFloat() else 1f
+                    val cropSqueeze = 1f
+                    Box(
+                        Modifier.offset { IntOffset(offset.toInt(), 0) }
+                            .width(48.dp).fillMaxHeight().clickable {
+                                when {
+                                    // 1단계: 비율 선택 화면에서는 도구를 닫지 않고 가로/세로/원형 선택 화면으로 돌아간다.
+                                    activeTool == "crop" && cropMenuStage -> scope.launch {
+                                        detailAlpha.animateTo(0f, tween(140))
+                                        cropMenuStage = false
+                                        detailAlpha.animateTo(1f, tween(180))
+                                    }
+                                    // 2단계: 가로/세로/원형 선택 화면에서는 자르기 메뉴를 닫아 기본 편집 화면으로 돌아간다.
+                                    else -> openTool(activeTool!!)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            LucideIcon(activeTool!!, Modifier.size(30.dp).graphicsLayer {
+                                rotationZ = if (activeTool == "tilt") motionRotation else 0f
+                                rotationY = if (activeTool == "flip") motionRotation else 0f
+                                scaleX = pulse * cropSqueeze
+                                scaleY = pulse
+                            }, cropConverge = if (activeTool == "crop") cropCornerConverge.value else 0f)
+                            Text(toolLabel, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    Row(
+                        Modifier.padding(start = 58.dp).fillMaxHeight().fillMaxWidth()
+                            .graphicsLayer { alpha = detailAlpha.value },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        when (activeTool) {
+                            "crop" -> {
+                                if (!cropMenuStage) {
+                                    Row(
+                                        Modifier.weight(1f).fillMaxHeight(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                    ) {
+                                        CropChip("가로", cropOrientation == "가로", fontSize = 12.sp) {
+                                            cropOrientation = "가로"; cropMenuStage = true; selectedCropRatio = "4:3"
+                                            update(state.copy(cropRatio = "4:3", cropCircle = false, cropX = 0f, cropY = 0f, cropScale = 1f, cropContentScale = 1f))
+                                        }
+                                        CropChip("세로", cropOrientation == "세로", fontSize = 12.sp) {
+                                            cropOrientation = "세로"; cropMenuStage = true; selectedCropRatio = "3:4"
+                                            update(state.copy(cropRatio = "3:4", cropCircle = false, cropX = 0f, cropY = 0f, cropScale = 1f, cropContentScale = 1f))
+                                        }
+                                        CropChip("원형", cropOrientation == "원형", fontSize = 12.sp) {
+                                            cropOrientation = "원형"; cropMenuStage = true
+                                            update(state.copy(cropRatio = "1:1", cropCircle = true, cropX = 0f, cropY = 0f, cropScale = 1f, cropContentScale = 1f))
+                                        }
+                                    }
+                                } else {
+                                    if (cropOrientation == "원형") {
+                                        CropChip("원형 1:1", true, fontSize = 12.sp)
+                                    } else {
+                                        val ratios = if (cropOrientation == "가로") listOf("1:1", "4:3", "5:4", "3:2", "16:9", "자유형") else listOf("1:1", "3:4", "4:5", "2:3", "3:5", "9:16", "자유형")
+                                        // 비율이 바뀌어도 화면 폭을 넘지 않도록 좌우 스크롤 안에서 알약 칩으로 나열한다.
+                                        Row(
+                                            Modifier.weight(1f).fillMaxHeight().horizontalScroll(cropRatioScroll),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            ratios.filterNot { it == "자유형" }.forEach { ratio ->
+                                                CropChip(ratio, ratio == selectedCropRatio) {
+                                                    selectedCropRatio = ratio
+                                                    update(state.copy(cropRatio = ratio, cropCircle = false, cropX = 0f, cropY = 0f, cropScale = 1f, cropContentScale = 1f))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            "tilt" -> {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 5.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        "${"%.1f".format(java.util.Locale.US, state.tiltDegrees)}°",
+                                        color = Ink,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        // Keep the ruler itself visible and give it all remaining width.
+                                        TiltRuler(
+                                            value = state.tiltDegrees,
+                                            onGestureStart = {
+                                                if (tiltGestureStart == null) {
+                                                    tiltGestureStart = history[historyIndex]
+                                                }
+                                            },
+                                            onValueChange = { raw ->
+                                                val degrees = if (kotlin.math.abs(raw) < 0.25f) 0f else raw
+                                                val current = latestEditState
+                                                val next = current.copy(
+                                                    tiltDegrees = degrees,
+                                                    cropRatio = current.cropRatio ?: selectedCropRatio
+                                                )
+                                                if (next != current) {
+                                                    history = history.toMutableList().also { it[historyIndex] = next }
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            },
+                                            onGestureEnd = {
+                                                val start = tiltGestureStart
+                                                val finish = latestEditState
+                                                if (start != null && finish != start) {
+                                                    history = history.take(historyIndex) + finish
+                                                    historyIndex = history.lastIndex
+                                                }
+                                                tiltGestureStart = null
+                                            },
+                                            modifier = Modifier.weight(1f).padding(end = 2.dp)
+                                        )
+                                        // Dedicated right-side slot: always visible, no background.
+                                        Box(
+                                            modifier = Modifier.width(40.dp).height(48.dp).clickable {
+                                                tiltGestureStart = null
+                                                update(state.copy(tiltDegrees = 0f))
+                                            },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            LucideIcon(
+                                                name = "undo-2",
+                                                modifier = Modifier.size(24.dp),
+                                                color = Ink,
+                                                strokeWidth = 2f
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    Modifier.weight(1f).height(58.dp).clickable(enabled = !saving, onClick = { showDeleteDialog = true }),
+                    color = Color(0xFFFCEAEA), shape = RoundedCornerShape(6.dp)
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        LucideIcon("trash", Modifier.size(21.dp), color = Color(0xFFC65C5C))
+                        Spacer(Modifier.height(3.dp))
+                        Text("삭제", color = Color(0xFFC65C5C), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Surface(
+                    Modifier.weight(1f).height(58.dp).clickable(enabled = !saving, onClick = onSkip),
+                    color = Color(0xFFF1F2F2), shape = RoundedCornerShape(6.dp)
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        LucideIcon("chevron-last", Modifier.size(21.dp), color = Color(0xFF555B5D))
+                        Spacer(Modifier.height(3.dp))
+                        Text("건너뛰기", color = Color(0xFF555B5D), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Surface(
+                    Modifier.weight(3f).height(58.dp).clickable(enabled = !saving, onClick = {
+                        val source = original
+                        if (source != null) {
+                            saving = true
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) { saveEditedCopy(context, photo, source, state, batchAlbumPath) }
+                                saving = false
+                                if (result.isSuccess) {
+                                    android.widget.Toast.makeText(context, "저장됨", android.widget.Toast.LENGTH_SHORT).show()
+                                    val savedAlbumPath = result.getOrThrow().relativePath
+                                    delay(350)
+                                    onSaved(savedAlbumPath)
+                                } else onError("편집본 저장에 실패했습니다: ${result.exceptionOrNull()?.message ?: "알 수 없는 오류"}")
+                            }
+                        } else {
+                            onError("원본 사진을 불러오는 중입니다.")
+                        }
+                    }),
+                    color = Color(0xFFB8DC78), shape = RoundedCornerShape(6.dp)
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        if (saving) CircularProgressIndicator(Modifier.size(21.dp), color = Color(0xFF30451D), strokeWidth = 2.dp)
+                        else LucideIcon("save", Modifier.size(21.dp), color = Color(0xFF30451D))
+                        Spacer(Modifier.height(3.dp))
+                        Text("저장", color = Color(0xFF30451D), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
+            Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconAction("undo", enabled = historyIndex > 0, onClick = { historyIndex-- })
+                IconAction("redo", enabled = historyIndex < history.lastIndex, onClick = { historyIndex++ })
+                Spacer(Modifier.weight(1f))
+                Text("$currentIndex / $totalCount", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.weight(1f))
+                IconAction("restore", enabled = state.changed, onClick = { update(EditState()) })
+                IconAction("x", enabled = true, onClick = onRequestExit)
+            }
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (currentBitmap == null) CircularProgressIndicator() else {
+                    Box(Modifier.fillMaxWidth().fillMaxHeight(0.92f), contentAlignment = Alignment.Center) {
+                        if (cropMode) {
+                            CropEditor(
+                                currentBitmap, state,
+                                onGestureStart = { if (cropGestureStart == null) cropGestureStart = history[historyIndex] },
+                                onChange = { next ->
+                                    history = history.toMutableList().also { it[historyIndex] = next }
+                                },
+                                onGestureEnd = {
+                                    val start = cropGestureStart
+                                    val finish = latestEditState
+                                    if (start != null && finish != start) {
+                                        history = history.take(historyIndex + 1) + finish
+                                        historyIndex = history.lastIndex
+                                    }
+                                    cropGestureStart = null
+                                }
+                            )
+                        } else {
+                            Image(
+                                currentBitmap.asImageBitmap(),
+                                null,
+                                Modifier.fillMaxSize().graphicsLayer {
+                                    val angle = Math.toRadians(state.tiltDegrees.toDouble())
+                                    val absCos = kotlin.math.abs(kotlin.math.cos(angle)).toFloat()
+                                    val absSin = kotlin.math.abs(kotlin.math.sin(angle)).toFloat()
+                                    val aspect = if (currentBitmap.height == 0) 1f else currentBitmap.width.toFloat() / currentBitmap.height.toFloat()
+                                    val coverFactor = 1f / (absCos + absSin * minOf(aspect, 1f / aspect))
+                                    rotationZ = state.tiltDegrees + photoRotationCompensation.value
+                                    scaleX = coverFactor * photoFlipCompensation.value
+                                    scaleY = coverFactor
+                                },
+                                contentScale = ContentScale.Fit
+                            )
+                            CanvasGrid(Modifier.fillMaxSize())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!saving) showDeleteDialog = false },
+            title = { Text("사진을 삭제할까요?") },
+            text = { Text("삭제를 진행하면 사진이 시스템 휴지통으로 이동합니다. 휴지통에서 복원할 수 있습니다.") },
+            confirmButton = {
+                TextButton(
+                    enabled = !saving,
+                    onClick = {
+                        showDeleteDialog = false
+                        onDelete()
+                    }
+                ) { Text("삭제", color = Color(0xFFC65C5C)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) { Text("취소") }
+            }
+        )
+    }
+}
+
+// 자르기 비율/방향 선택용 둥근 알약 칩. 선택된 항목은 진한 배경 + 흰색 글씨로 구분한다.
+@Composable
+private fun CropChip(label: String, selected: Boolean, fontSize: androidx.compose.ui.unit.TextUnit = 11.sp, onClick: (() -> Unit)? = null) {
+    Box(
+        Modifier.clip(RoundedCornerShape(16.dp))
+            .background(if (selected) Ink else Color(0xFFEDEFF3))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 13.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (selected) Color.White else Muted,
+            fontSize = fontSize,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun EditorToolButton(icon: String, label: String, rotation: Float = 0f, rotationY: Float = 0f, onClick: () -> Unit) {
+    Column(Modifier.width(64.dp).fillMaxHeight().clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        // 편집 도구 아이콘은 30dp, 선 굵기 2px로 통일한다.
+        LucideIcon(icon, Modifier.size(30.dp).graphicsLayer { rotationZ = rotation; this.rotationY = rotationY }, strokeWidth = 2f)
+        Spacer(Modifier.height(5.dp))
+        Text(label, color = Color(0xFF555B63), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun IconAction(name: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(Modifier.size(48.dp).clickable(enabled = enabled, onClick = onClick), contentAlignment = Alignment.Center) {
+        LucideIcon(name, Modifier.size(24.dp), color = if (enabled) Ink else Muted.copy(alpha = 0.35f))
+    }
+}
+
+@Composable
+private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color = Ink, strokeWidth: Float = 2f, cropConverge: Float = 0f) {
+    Canvas(modifier) {
+        val sx = size.width / 24f
+        val sy = size.height / 24f
+        fun line(vararg xy: Float) {
+            val path = Path().apply { moveTo(xy[0] * sx, xy[1] * sy); for (i in 2 until xy.size step 2) lineTo(xy[i] * sx, xy[i + 1] * sy) }
+            drawPath(path, color, style = Stroke(width = strokeWidth * sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+        }
+        fun circle(cx: Float, cy: Float, r: Float, start: Float = 0f, sweep: Float = 360f) {
+            val path = Path().apply { arcTo(androidx.compose.ui.geometry.Rect((cx-r)*sx,(cy-r)*sy,(cx+r)*sx,(cy+r)*sy), start, sweep, false) }
+            drawPath(path, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+        }
+        when (name) {
+            "settings", "eye-closed", "folder", "calendar-days", "map-pinned", "pencil-line", "scaling", "camera" -> {
+                val svgPaths = when (name) {
+                    "settings" -> listOf("M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915")
+                    "eye-closed" -> listOf("m15 18-.722-3.25", "M2 8a10.645 10.645 0 0 0 20 0", "m20 15-1.726-2.05", "m4 15 1.726-2.05", "m9 18 .722-3.25")
+                    "calendar-days" -> listOf("M8 2v4", "M16 2v4", "M3 10h18", "M5 4h14a2 2 0 0 1 2 2v14H3V6a2 2 0 0 1 2-2Z", "M8 14h.01", "M12 14h.01", "M16 14h.01", "M8 18h.01", "M12 18h.01", "M16 18h.01")
+                    "map-pinned" -> listOf("M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z", "M12 10a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z", "M2 12l2 1", "M22 12l-2 1")
+                    "pencil-line" -> listOf("M12 20h9", "M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z")
+                    "scaling" -> listOf("M21 3 3 21", "M15 3h6v6", "M9 21H3v-6", "M21 3l-7 7", "M3 21l7-7")
+                    "camera" -> listOf("M14 4h-4l-2 3H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2-3z")
+                    else -> listOf("M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l2 2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2Z")
+                }
+                svgPaths.forEach { data ->
+                    val path = PathParser().parsePathString(data).toPath()
+                    path.transform(androidx.compose.ui.graphics.Matrix().apply { scale(sx, sy) })
+                    drawPath(path, color, style = Stroke(width = strokeWidth * sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                }
+                if (name == "settings") circle(12f, 12f, 3f)
+                if (name == "camera") circle(12f, 13f, 3f)
+            }
+            "minimize-2" -> {
+                line(14f,10f,21f,3f)
+                line(14f,4f,14f,10f,20f,10f)
+                line(3f,21f,10f,14f)
+                line(4f,14f,10f,14f,10f,20f)
+            }
+            "undo-2" -> {
+                line(9f,14f,4f,9f,9f,4f)
+                val p = Path().apply {
+                    moveTo(4f*sx,9f*sy)
+                    lineTo(14.5f*sx,9f*sy)
+                    cubicTo(17.54f*sx,9f*sy,20f*sx,11.46f*sy,20f*sx,14.5f*sy)
+                    cubicTo(20f*sx,17.54f*sy,17.54f*sx,20f*sy,14.5f*sx,20f*sy)
+                    lineTo(11f*sx,20f*sy)
+                }
+                drawPath(p, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            }
+            "undo" -> {
+                line(3f,7f,3f,13f,9f,13f)
+                val p = Path().apply { moveTo(21f*sx,17f*sy); cubicTo(21f*sx,12f*sy,17f*sx,8f*sy,12f*sx,8f*sy); cubicTo(9.5f*sx,8f*sy,7f*sx,8.8f*sy,6f*sx,10.3f*sy); lineTo(3f*sx,13f*sy) }
+                drawPath(p, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            }
+            "redo" -> {
+                line(21f,7f,21f,13f,15f,13f)
+                val p = Path().apply { moveTo(3f*sx,17f*sy); cubicTo(3f*sx,12f*sy,7f*sx,8f*sy,12f*sx,8f*sy); cubicTo(14.5f*sx,8f*sy,17f*sx,8.8f*sy,18f*sx,10.3f*sy); lineTo(21f*sx,13f*sy) }
+                drawPath(p, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            }
+            "x" -> { line(18f,6f,6f,18f); line(6f,6f,18f,18f) }
+            "restore" -> {
+                val p = Path().apply { moveTo(3f*sx,12f*sy); cubicTo(3f*sx,7f*sy,7f*sx,3f*sy,12f*sx,3f*sy); cubicTo(17f*sx,3f*sy,21f*sx,7f*sy,21f*sx,12f*sy); cubicTo(21f*sx,17f*sy,17f*sx,21f*sy,12f*sx,21f*sy) }
+                drawPath(p, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                line(3f,3f,3f,8f,8f,8f); line(12f,7f,12f,12f,16f,14f)
+            }
+            "save-check" -> { line(12.5f,21f,5f,21f,3f,19f,3f,5f,5f,3f,15f,3f,20f,8f,20f,12f); line(7f,3f,7f,7f,8f,8f,15f,8f); line(7f,14f,7f,21f); line(16f,19f,18f,21f,22f,17f) }
+            "save" -> {
+                val paths = listOf(
+                    "M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
+                    "M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7",
+                    "M7 3v4a1 1 0 0 0 1 1h7"
+                )
+                paths.forEach { data ->
+                    val path = PathParser().parsePathString(data).toPath()
+                    path.transform(androidx.compose.ui.graphics.Matrix().apply { scale(sx, sy) })
+                    drawPath(path, color, style = Stroke(width = strokeWidth * sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                }
+            }
+            "trash" -> {
+                val paths = listOf(
+                    "M10 11v6",
+                    "M14 11v6",
+                    "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6",
+                    "M3 6h18",
+                    "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"
+                )
+                paths.forEach { data ->
+                    val path = PathParser().parsePathString(data).toPath()
+                    path.transform(androidx.compose.ui.graphics.Matrix().apply { scale(sx, sy) })
+                    drawPath(path, color, style = Stroke(width = strokeWidth * sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                }
+            }
+            "chevron-last" -> { line(7f,18f,13f,12f,7f,6f); line(17f,6f,17f,18f) }
+            "skip" -> { line(6f,5f,12f,12f,6f,19f); line(13f,5f,19f,12f,13f,19f) }
+            "rotate" -> {
+                val p = Path().apply {
+                    moveTo(3f*sx,12f*sy)
+                    cubicTo(3f*sx,7.03f*sy,7.03f*sx,3f*sy,12f*sx,3f*sy)
+                    cubicTo(16.97f*sx,3f*sy,21f*sx,7.03f*sy,21f*sx,12f*sy)
+                    cubicTo(21f*sx,16.97f*sy,16.97f*sx,21f*sy,12f*sx,21f*sy)
+                    cubicTo(8.4f*sx,21f*sy,5.2f*sx,18.9f*sy,3.8f*sx,15.8f*sy)
+                }
+                drawPath(p, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                line(3f,3f,3f,8f,8f,8f)
+            }
+            "flip" -> {
+                line(12f,14f,12f,16f); line(12f,20f,12f,22f); line(12f,2f,12f,4f); line(12f,8f,12f,10f)
+                val left = Path().apply { moveTo(3.712f*sx,16.703f*sy); cubicTo(2.6f*sx,17.8f*sy,2f*sx,17.2f*sy,2f*sx,16f*sy); lineTo(2f*sx,8f*sy); cubicTo(2f*sx,6.8f*sy,2.8f*sx,6.3f*sy,3.712f*sx,7.297f*sy); lineTo(7.702f*sx,11.288f*sy); cubicTo(8.2f*sx,11.8f*sy,8.2f*sx,12.2f*sy,7.702f*sx,12.712f*sy); close() }
+                val right = Path().apply { moveTo(20.288f*sx,16.703f*sy); cubicTo(21.4f*sx,17.8f*sy,22f*sx,17.2f*sy,22f*sx,16f*sy); lineTo(22f*sx,8f*sy); cubicTo(22f*sx,6.8f*sy,21.2f*sx,6.3f*sy,20.288f*sx,7.297f*sy); lineTo(16.298f*sx,11.288f*sy); cubicTo(15.8f*sx,11.8f*sy,15.8f*sx,12.2f*sy,16.298f*sx,12.712f*sy); close() }
+                drawPath(left, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                drawPath(right, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            }
+            "crop" -> {
+                // 두 ㄴ/ㄱ 크롭 모서리를 각각 중앙(12,12) 방향으로 수축시킨다.
+                // 경로 좌표만 보간하므로 선 굵기는 유지되고, 복귀 시 원래 위치로 돌아온다.
+                val cornerScale = 1f - 0.22f * cropConverge.coerceIn(0f, 1f)
+                fun cx(x: Float) = (12f + (x - 12f) * cornerScale) * sx
+                fun cy(y: Float) = (12f + (y - 12f) * cornerScale) * sy
+                val a = Path().apply {
+                    moveTo(cx(6f), cy(2f))
+                    lineTo(cx(6f), cy(16f))
+                    quadraticTo(cx(6f), cy(18f), cx(8f), cy(18f))
+                    lineTo(cx(22f), cy(18f))
+                }
+                val b = Path().apply {
+                    moveTo(cx(18f), cy(22f))
+                    lineTo(cx(18f), cy(8f))
+                    quadraticTo(cx(18f), cy(6f), cx(16f), cy(6f))
+                    lineTo(cx(2f), cy(6f))
+                }
+                drawPath(a, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                drawPath(b, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            }
+            "tilt" -> {
+                val p = Path().apply {
+                    moveTo(3.518f*sx,7.103f*sy); lineTo(16.897f*sx,3.518f*sy)
+                    lineTo(20.482f*sx,16.897f*sy); lineTo(7.103f*sx,20.482f*sy); close()
+                }
+                drawPath(p, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                line(2f,12f,22f,12f)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CanvasGrid(modifier: Modifier = Modifier) {
+    androidx.compose.foundation.Canvas(modifier) {
+        val thirdW = size.width / 3f
+        val thirdH = size.height / 3f
+        val line = Color.White.copy(alpha = 0.55f)
+        for (i in 1..2) {
+            drawLine(line, androidx.compose.ui.geometry.Offset(thirdW * i, 0f), androidx.compose.ui.geometry.Offset(thirdW * i, size.height), 1.dp.toPx())
+            drawLine(line, androidx.compose.ui.geometry.Offset(0f, thirdH * i), androidx.compose.ui.geometry.Offset(size.width, thirdH * i), 1.dp.toPx())
+        }
+    }
+}
+
+private fun decodeBitmap(context: android.content.Context, uri: Uri, maxDimension: Int): Bitmap? {
+    return runCatching {
+        val source = ImageDecoder.createSource(context.contentResolver, uri)
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.isMutableRequired = false
+            if (maxDimension > 0) {
+                val width = info.size.width
+                val height = info.size.height
+                val scale = minOf(1f, maxDimension.toFloat() / maxOf(width, height).toFloat())
+                decoder.setTargetSize((width * scale).toInt().coerceAtLeast(1), (height * scale).toInt().coerceAtLeast(1))
+            }
+        }
+    }.getOrNull()
+}
+
+private fun cropRatioValue(value: String?): Float = value?.split(":")?.let { parts ->
+    if (parts.size == 2) (parts[0].toFloatOrNull() ?: 1f) / (parts[1].toFloatOrNull() ?: 1f) else 1f
+} ?: 1f
+
+private fun cropRegion(w: Int, h: Int, ratio: Float, state: EditState): android.graphics.Rect {
+    val scale = state.cropScale.coerceIn(0.15f, 1f)
+    val cw = (minOf(w.toFloat(), h * ratio) * scale).toInt().coerceIn(1, w)
+    val ch = (minOf(h.toFloat(), w / ratio) * scale).toInt().coerceIn(1, h)
+    val x = ((w-cw)/2f + state.cropX*w).toInt().coerceIn(0,w-cw)
+    val y = ((h-ch)/2f + state.cropY*h).toInt().coerceIn(0,h-ch)
+    return android.graphics.Rect(x,y,x+cw,y+ch)
+}
+
+@Composable
+private fun TiltRuler(
+    value: Float,
+    onGestureStart: () -> Unit,
+    onValueChange: (Float) -> Unit,
+    onGestureEnd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val latestValue by rememberUpdatedState(value)
+    val startGesture by rememberUpdatedState(onGestureStart)
+    val changeValue by rememberUpdatedState(onValueChange)
+    val endGesture by rememberUpdatedState(onGestureEnd)
+    val density = LocalDensity.current
+    val pixelsPerDegree = with(density) { 12.dp.toPx() }
+
+    Canvas(
+        modifier.fillMaxWidth().height(48.dp)
+            .pointerInput(pixelsPerDegree) {
+                detectDragGestures(
+                    onDragStart = { startGesture() },
+                    onDragEnd = { endGesture() },
+                    onDragCancel = { endGesture() }
+                ) { change, dragAmount ->
+                    change.consume()
+                    // Dragging the ruler moves the tick marks beneath a fixed center pointer.
+                    changeValue((latestValue - dragAmount.x / pixelsPerDegree).coerceIn(-45f, 45f))
+                }
+            }
+            .pointerInput(pixelsPerDegree) {
+                detectTapGestures { position ->
+                    startGesture()
+                    // Select the tick touched by the user, then place it beneath the fixed pointer.
+                    changeValue((latestValue + (position.x - size.width / 2f) / pixelsPerDegree).coerceIn(-45f, 45f))
+                    endGesture()
+                }
+            }
+    ) {
+        val center = size.width / 2f
+        val step = pixelsPerDegree / 10f
+        val visibleDegrees = size.width / pixelsPerDegree / 2f
+        val firstTick = kotlin.math.floor((value - visibleDegrees) * 10f).toInt() - 1
+        val lastTick = kotlin.math.ceil((value + visibleDegrees) * 10f).toInt() + 1
+
+        // Tick positions are offset by the current angle; the center indicator never moves.
+        for (tickIndex in firstTick..lastTick) {
+            val tickDegrees = tickIndex / 10f
+            if (tickDegrees !in -45f..45f) continue
+            val x = center + (tickDegrees - value) * pixelsPerDegree
+            if (x !in 0f..size.width) continue
+            val major = tickIndex % 10 == 0
+            val half = tickIndex % 5 == 0
+            val tickHeight = when {
+                major -> 19.dp.toPx()
+                half -> 12.dp.toPx()
+                else -> 6.dp.toPx()
+            }
+            // Center every tick vertically: different lengths grow equally upward and downward.
+            val tickCenterY = size.height / 2f
+            drawLine(
+                color = Ink.copy(alpha = if (major) 0.72f else 0.34f),
+                start = Offset(x, tickCenterY - tickHeight / 2f),
+                end = Offset(x, tickCenterY + tickHeight / 2f),
+                strokeWidth = if (major) 1.5.dp.toPx() else 1.dp.toPx()
+            )
+        }
+
+        // Fixed center pointer: it indicates the currently selected angle.
+        drawLine(Accent, Offset(center, 0f), Offset(center, size.height), 2.dp.toPx())
+        drawCircle(Accent, 3.dp.toPx(), Offset(center, 3.dp.toPx()))
+    }
+}
+
+/**
+ * Keeps the crop frame fully covered by the source image.
+ * cropX/cropY are normalized image translations; their allowed range is
+ * calculated from the actual crop-frame size so no empty/out-of-source area
+ * can appear inside the crop frame.
+ */
+private fun clampCropPan(
+    imageWidthPx: Int,
+    imageHeightPx: Int,
+    viewportWidth: Int,
+    viewportHeight: Int,
+    ratio: Float,
+    cropScale: Float,
+    contentScale: Float,
+    proposedX: Float,
+    proposedY: Float
+): Pair<Float, Float> {
+    val fit = minOf(
+        viewportWidth.toFloat() / imageWidthPx.coerceAtLeast(1),
+        viewportHeight.toFloat() / imageHeightPx.coerceAtLeast(1)
+    )
+    val displayedWidth = imageWidthPx * fit * contentScale
+    val displayedHeight = imageHeightPx * fit * contentScale
+    val frameWidth = minOf(displayedWidth, displayedHeight * ratio) * cropScale
+    val frameHeight = minOf(displayedHeight, displayedWidth / ratio) * cropScale
+    val maxOffsetX = ((displayedWidth - frameWidth) / (2f * displayedWidth)).coerceAtLeast(0f)
+    val maxOffsetY = ((displayedHeight - frameHeight) / (2f * displayedHeight)).coerceAtLeast(0f)
+    return proposedX.coerceIn(-maxOffsetX, maxOffsetX) to
+            proposedY.coerceIn(-maxOffsetY, maxOffsetY)
+}
+
+@Composable
+private fun CropEditor(
+    bitmap: Bitmap,
+    state: EditState,
+    onGestureStart: () -> Unit,
+    onChange: (EditState) -> Unit,
+    onGestureEnd: () -> Unit
+) {
+    val latest by rememberUpdatedState(state)
+    val change by rememberUpdatedState(onChange)
+    val startGesture by rememberUpdatedState(onGestureStart)
+    val endGesture by rememberUpdatedState(onGestureEnd)
+    val ratio = cropRatioValue(state.cropRatio)
+    // Crop preview is capped for interactive rendering; export continues to use the full source bitmap.
+    val previewBitmap = remember(bitmap) {
+        val maxSide = 1600
+        val longest = maxOf(bitmap.width, bitmap.height)
+        if (longest > maxSide) {
+            val scale = maxSide.toFloat() / longest
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else bitmap
+    }
+
+    Box(
+        Modifier.fillMaxSize().pointerInput(previewBitmap, ratio) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                startGesture()
+                val workingAtStart = latest
+                val frameW = minOf(size.width.toFloat(), size.height.toFloat() * ratio) * workingAtStart.cropScale
+                val frameH = minOf(size.height.toFloat(), size.width.toFloat() / ratio) * workingAtStart.cropScale
+                val l = (size.width - frameW) / 2f
+                val t = (size.height - frameH) / 2f
+                val handleRadius = 34.dp.toPx()
+                val nearCorner = listOf(
+                    Offset(l,t), Offset(l+frameW,t), Offset(l,t+frameH), Offset(l+frameW,t+frameH)
+                ).any { (it - down.position).getDistance() <= handleRadius }
+                var previousCentroid = down.position
+                do {
+                    val event = awaitPointerEvent()
+                    val active = event.changes.filter { it.pressed }
+                    val previousPoints = active.map { it.previousPosition }
+                    val currentPoints = active.map { it.position }
+                    fun centroid(points: List<Offset>): Offset =
+                        if (points.isEmpty()) Offset.Zero else Offset(
+                            points.sumOf { it.x.toDouble() }.toFloat() / points.size,
+                            points.sumOf { it.y.toDouble() }.toFloat() / points.size
+                        )
+                    fun meanDistance(points: List<Offset>): Float {
+                        if (points.size < 2) return 0f
+                        val center = centroid(points)
+                        return points.map { (it - center).getDistance() }.average().toFloat()
+                    }
+                    val pan = centroid(currentPoints) - centroid(previousPoints)
+                    val oldDistance = meanDistance(previousPoints)
+                    val newDistance = meanDistance(currentPoints)
+                    val zoom = if (oldDistance > 0.5f && newDistance > 0.5f) {
+                        (newDistance / oldDistance).coerceIn(0.985f, 1.015f)
+                    } else 1f
+                    val working = latest
+                    if (nearCorner && active.size == 1) {
+                        val delta = currentPoints.first() - previousPoints.first()
+                        val direction = if (down.position.x < size.width/2f) 1f else -1f
+                        val frameDelta = (delta.x * direction + delta.y * if (down.position.y < size.height/2f) 1f else -1f) / 2f
+                        val nextCropScale = (working.cropScale + frameDelta / minOf(size.width,size.height) * 2f).coerceIn(0.25f,1f)
+                        val fitted = clampCropPan(
+                            previewBitmap.width, previewBitmap.height, size.width, size.height,
+                            ratio, nextCropScale, working.cropContentScale, working.cropX, working.cropY
+                        )
+                        change(working.copy(cropScale = nextCropScale, cropX = fitted.first, cropY = fitted.second))
+                    } else {
+                        val contentScale = (working.cropContentScale * zoom).coerceIn(1f, 5f)
+                        val effectiveWidth = (previewBitmap.width * contentScale).toInt().coerceAtLeast(1)
+                        val effectiveHeight = (previewBitmap.height * contentScale).toInt().coerceAtLeast(1)
+                        val fit = minOf(size.width.toFloat() / effectiveWidth, size.height.toFloat() / effectiveHeight)
+                        val proposedX = working.cropX - pan.x / (fit * effectiveWidth)
+                        val proposedY = working.cropY - pan.y / (fit * effectiveHeight)
+                        val fitted = clampCropPan(
+                            previewBitmap.width, previewBitmap.height, size.width, size.height,
+                            ratio, working.cropScale, contentScale, proposedX, proposedY
+                        )
+                        change(working.copy(
+                            cropContentScale = contentScale,
+                            cropX = fitted.first,
+                            cropY = fitted.second
+                        ))
+                    }
+                    event.changes.forEach { if (it.pressed) it.consume() }
+                } while (event.changes.any { it.pressed })
+                endGesture()
+            }
+        }
+    ) {
+        Image(
+            previewBitmap.asImageBitmap(),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                scaleX = state.cropContentScale
+                scaleY = state.cropContentScale
+                val fit = minOf(size.width / previewBitmap.width, size.height / previewBitmap.height)
+                translationX = -state.cropX * previewBitmap.width * fit * state.cropContentScale
+                translationY = -state.cropY * previewBitmap.height * fit * state.cropContentScale
+                clip = true
+            },
+            contentScale = ContentScale.Fit
+        )
+
+        Canvas(Modifier.fillMaxSize()) {
+            // Image()는 ContentScale.Fit + graphicsLayer 배율로 그려진다.
+            // 같은 좌표계를 쓰려면 배율을 곱하기 전의 baseFit으로 사진 사각형을 구해야
+            // 디밍이 실제로 보이는 사진과 어긋나지 않는다.
+            val baseFit = minOf(size.width / previewBitmap.width, size.height / previewBitmap.height)
+            val contentScale = state.cropContentScale
+            val imageWidth = previewBitmap.width * baseFit * contentScale
+            val imageHeight = previewBitmap.height * baseFit * contentScale
+            val imageLeft = (size.width - imageWidth) / 2f - state.cropX * imageWidth
+            val imageTop = (size.height - imageHeight) / 2f - state.cropY * imageHeight
+            val visiblePhoto = Rect(
+                left = imageLeft.coerceIn(0f, size.width),
+                top = imageTop.coerceIn(0f, size.height),
+                right = (imageLeft + imageWidth).coerceIn(0f, size.width),
+                bottom = (imageTop + imageHeight).coerceIn(0f, size.height)
+            )
+
+            // 크롭 프레임은 캔버스 중앙에 고정되고 사진이 그 아래에서 움직인다.
+            val cropScale = state.cropScale.coerceIn(0.15f, 1f)
+            val frameWidth = minOf(imageWidth, imageHeight * ratio) * cropScale
+            val frameHeight = minOf(imageHeight, imageWidth / ratio) * cropScale
+            val frameLeft = ((size.width - frameWidth) / 2f).coerceIn(0f, size.width)
+            val frameTop = ((size.height - frameHeight) / 2f).coerceIn(0f, size.height)
+            val frameRight = (frameLeft + frameWidth).coerceIn(frameLeft, size.width)
+            val frameBottom = (frameTop + frameHeight).coerceIn(frameTop, size.height)
+            val frameW = frameRight - frameLeft
+            val frameH = frameBottom - frameTop
+            val frameRect = Rect(frameLeft, frameTop, frameRight, frameBottom)
+
+            // 현재 화면에 보이는 사진 영역에서 크롭 영역만 빼고 한 번에 어둡게 칠한다.
+            val photoPath = Path().apply { addRect(visiblePhoto) }
+            val framePath = Path().apply {
+                if (state.cropCircle) addOval(frameRect) else addRect(frameRect)
+            }
+            drawPath(Path.combine(PathOperation.Difference, photoPath, framePath), Color.Black.copy(alpha = 0.55f))
+
+            if (state.cropCircle) {
+                drawOval(
+                    color = Color.White,
+                    topLeft = Offset(frameLeft, frameTop),
+                    size = Size(frameW, frameH),
+                    style = Stroke(1.5.dp.toPx())
+                )
+            } else {
+                drawRect(Color.White, Offset(frameLeft, frameTop), Size(frameW, frameH), style = Stroke(1.5.dp.toPx()))
+            }
+            // 3x3 격자선은 사각/원형 모두 한 번만 그린다.
+            for (i in 1..2) {
+                drawLine(Color.White.copy(alpha = 0.7f), Offset(frameLeft + frameW * i / 3f, frameTop), Offset(frameLeft + frameW * i / 3f, frameBottom), 1.dp.toPx())
+                drawLine(Color.White.copy(alpha = 0.7f), Offset(frameLeft, frameTop + frameH * i / 3f), Offset(frameRight, frameTop + frameH * i / 3f), 1.dp.toPx())
+            }
+        }
+    }
+}
+
+private fun applyTransforms(source: Bitmap, state: EditState): Bitmap {
+    if (!state.changed) return source
+    val matrix = Matrix().apply {
+        postScale(if (state.flipX) -1f else 1f, if (state.flipY) -1f else 1f)
+        postRotate(state.rotation.toFloat() + state.tiltDegrees)
+    }
+    if (state.cropContentScale > 1.0001f) {
+        matrix.postScale(state.cropContentScale, state.cropContentScale)
+    }
+    val transformed = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    val ratio = state.cropRatio?.let { value ->
+        when (value) {
+            "1:1" -> 1f; "3:4" -> 3f / 4f; "4:3" -> 4f / 3f
+            "4:5" -> 4f / 5f; "5:4" -> 5f / 4f; "2:3" -> 2f / 3f
+            "3:2" -> 3f / 2f; "3:5" -> 3f / 5f; "5:3" -> 5f / 3f
+            "9:16" -> 9f / 16f; "16:9" -> 16f / 9f; else -> null
+        }
+    } ?: if (kotlin.math.abs(state.tiltDegrees) > 0.01f) {
+        if (state.rotation % 180 == 0) source.width.toFloat() / source.height.toFloat()
+        else source.height.toFloat() / source.width.toFloat()
+    } else null
+    if (ratio == null) return transformed
+    val sourceRatio = transformed.width.toFloat() / transformed.height.toFloat()
+    var cropWidth: Int
+    var cropHeight: Int
+    if (kotlin.math.abs(state.tiltDegrees) > 0.01f) {
+        // 기울어진 사진의 투명 모서리가 드러나지 않도록 회전된 원본 사각형 안에 들어가는
+        // 최대 중심 크롭 영역을 이진 탐색한다. 기존 비율은 유지한다.
+        val baseWidth = if (state.rotation % 180 == 0) source.width.toFloat() else source.height.toFloat()
+        val baseHeight = if (state.rotation % 180 == 0) source.height.toFloat() else source.width.toFloat()
+        val radians = Math.toRadians(state.tiltDegrees.toDouble())
+        val cosA = kotlin.math.cos(radians)
+        val sinA = kotlin.math.sin(radians)
+        var low = 1.0
+        var high = minOf(transformed.height.toDouble(), transformed.width.toDouble() / ratio.toDouble())
+        repeat(36) {
+            val candidateH = (low + high) / 2.0
+            val candidateW = candidateH * ratio
+            val corners = listOf(
+                -candidateW / 2 to -candidateH / 2,
+                candidateW / 2 to -candidateH / 2,
+                -candidateW / 2 to candidateH / 2,
+                candidateW / 2 to candidateH / 2
+            )
+            val fits = corners.all { (x, y) ->
+                val originalX = cosA * x + sinA * y
+                val originalY = -sinA * x + cosA * y
+                kotlin.math.abs(originalX) <= baseWidth / 2.0 && kotlin.math.abs(originalY) <= baseHeight / 2.0
+            }
+            if (fits) low = candidateH else high = candidateH
+        }
+        cropHeight = low.toInt().coerceIn(1, transformed.height)
+        cropWidth = (cropHeight * ratio).toInt().coerceIn(1, transformed.width)
+    } else if (sourceRatio > ratio) {
+        cropHeight = transformed.height
+        cropWidth = (cropHeight * ratio).toInt().coerceAtLeast(1)
+    } else {
+        cropWidth = transformed.width
+        cropHeight = (cropWidth / ratio).toInt().coerceAtLeast(1)
+    }
+    val left = (transformed.width - cropWidth) / 2
+    val top = (transformed.height - cropHeight) / 2
+    val base = if (kotlin.math.abs(state.tiltDegrees) > 0.01f) Bitmap.createBitmap(transformed, left, top, cropWidth, cropHeight) else transformed
+    val cropSource = if (kotlin.math.abs(state.tiltDegrees) > 0.01f) base else transformed
+    // Final export guard: cropRegion clamps every edge to the actual bitmap bounds.
+    val region = cropRegion(cropSource.width, cropSource.height, ratio, state)
+    val safeLeft = region.left.coerceIn(0, cropSource.width - 1)
+    val safeTop = region.top.coerceIn(0, cropSource.height - 1)
+    val safeWidth = region.width().coerceIn(1, cropSource.width - safeLeft)
+    val safeHeight = region.height().coerceIn(1, cropSource.height - safeTop)
+    val cropped = Bitmap.createBitmap(cropSource, safeLeft, safeTop, safeWidth, safeHeight)
+    // Bitmap.createBitmap() may return the original object when the matrix is identity.
+    // Never recycle the editor's source bitmap: Compose may need it again on the next
+    // recomposition (for example, when the user selects another crop ratio).
+    // Bitmap lifetime is managed by the runtime; preview may still reference it.
+    if (!state.cropCircle) return cropped
+    val diameter = minOf(cropped.width, cropped.height)
+    val square = Bitmap.createBitmap(diameter, diameter, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(square)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+    val path = android.graphics.Path().apply { addCircle(diameter / 2f, diameter / 2f, diameter / 2f, android.graphics.Path.Direction.CW) }
+    canvas.save()
+    canvas.clipPath(path)
+    val offsetX = (cropped.width - diameter) / 2
+    val offsetY = (cropped.height - diameter) / 2
+    canvas.drawBitmap(cropped, android.graphics.Rect(offsetX, offsetY, offsetX + diameter, offsetY + diameter), android.graphics.Rect(0, 0, diameter, diameter), paint)
+    canvas.restore()
+    // The crop result can itself be the source bitmap when no pixel crop was needed.
+    if (cropped !== source && !cropped.isRecycled) cropped.recycle()
+    return square
+}
+
+private data class SavedEdit(val uri: Uri, val relativePath: String)
+
+private fun createNextEditAlbumPath(context: android.content.Context): String {
+    val dateName = SimpleDateFormat("yyyy.MM.dd", Locale.getDefault()).format(Date())
+    val base = "${Environment.DIRECTORY_PICTURES}/PhotoEditor/"
+    val existingPaths = mutableSetOf<String>()
+    context.contentResolver.query(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        arrayOf(MediaStore.Images.Media.RELATIVE_PATH),
+        null, null, null
+    )?.use { cursor ->
+        val pathIndex = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+        if (pathIndex >= 0) {
+            while (cursor.moveToNext()) {
+                if (!cursor.isNull(pathIndex)) existingPaths.add(cursor.getString(pathIndex).orEmpty())
+            }
+        }
+    }
+    var suffix = 0
+    while (true) {
+        val albumName = if (suffix == 0) dateName else "$dateName ($suffix)"
+        val candidate = "$base$albumName/"
+        if (candidate !in existingPaths) return candidate
+        suffix++
+    }
+}
+
+private suspend fun saveEditedCopy(
+    context: android.content.Context,
+    photo: PhotoEntry,
+    original: Bitmap,
+    state: EditState,
+    batchAlbumPath: String?
+): Result<SavedEdit> = runCatching {
+    val resolver = context.contentResolver
+    // A batch gets its album only when its first edited photo is actually saved.
+    val destinationPath = batchAlbumPath ?: createNextEditAlbumPath(context)
+    val sourceMime = resolver.getType(photo.uri) ?: "image/jpeg"
+    val outputMime = if (!state.changed) sourceMime else if (state.cropCircle) "image/png" else when (sourceMime) {
+        "image/png" -> "image/png"
+        "image/webp" -> "image/webp"
+        else -> "image/jpeg"
+    }
+    val extension = when (outputMime) { "image/png" -> "png"; "image/webp" -> "webp"; "image/heic" -> "heic"; "image/heif" -> "heif"; else -> "jpg" }
+    val baseName = photo.name.substringBeforeLast('.', photo.name)
+    var editNumber = 1
+    var outputName: String
+    do {
+        outputName = "${baseName}_edit${editNumber.toString().padStart(2, '0')}.$extension"
+        editNumber++
+    } while (mediaNameExists(context, outputName) && editNumber < 1000)
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, outputName)
+        put(MediaStore.Images.Media.MIME_TYPE, outputMime)
+        put(MediaStore.Images.Media.RELATIVE_PATH, destinationPath)
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
+    val output = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("저장 위치를 만들지 못했습니다.")
+    try {
+        resolver.openOutputStream(output)?.use { stream ->
+            if (!state.changed) {
+                resolver.openInputStream(photo.uri)?.use { input -> input.copyTo(stream) } ?: error("원본 파일을 읽지 못했습니다.")
+            } else {
+                val edited = applyTransforms(original, state)
+                val format = when (outputMime) { "image/png" -> Bitmap.CompressFormat.PNG; "image/webp" -> Bitmap.CompressFormat.WEBP; else -> Bitmap.CompressFormat.JPEG }
+                if (!edited.compress(format, 95, stream)) error("이미지 인코딩에 실패했습니다.")
+                if (edited !== original && !edited.isRecycled) edited.recycle()
+            }
+        } ?: error("저장 파일을 열지 못했습니다.")
+        val complete = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+        resolver.update(output, complete, null, null)
+    } catch (e: Exception) {
+        resolver.delete(output, null, null)
+        throw e
+    }
+    SavedEdit(output, destinationPath)
+}
+
+private fun queryPhotoMetadata(context: android.content.Context, uri: Uri): Pair<String, Long> {
+    var name = "photo_${System.currentTimeMillis()}.jpg"
+    var date = System.currentTimeMillis()
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.DATE_ADDED), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0) name = cursor.getString(nameIndex) ?: name
+                val takenIndex = cursor.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
+                val addedIndex = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
+                date = when {
+                    takenIndex >= 0 && !cursor.isNull(takenIndex) && cursor.getLong(takenIndex) > 0 -> cursor.getLong(takenIndex)
+                    addedIndex >= 0 && !cursor.isNull(addedIndex) -> cursor.getLong(addedIndex) * 1000L
+                    else -> date
+                }
+            }
+        }
+    }
+    return name to date
+}
+
+private fun mediaNameExists(context: android.content.Context, displayName: String): Boolean {
+    val cursor = context.contentResolver.query(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        arrayOf(MediaStore.Images.Media._ID),
+        "${MediaStore.Images.Media.DISPLAY_NAME} = ?",
+        arrayOf(displayName),
+        null
+    )
+    return cursor?.use { it.moveToFirst() } ?: false
+}

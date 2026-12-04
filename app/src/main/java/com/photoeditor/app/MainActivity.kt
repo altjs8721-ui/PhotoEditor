@@ -273,7 +273,7 @@ private suspend fun queryTrashedPhotos(context: android.content.Context): List<T
                     )
                 )
             }
-        }
+        } ?: error("휴지통 조회 결과를 읽을 수 없습니다.")
         result.sortedByDescending { it.expiresAt }
     }
 
@@ -313,9 +313,20 @@ private fun PhotoEditorApp() {
         selected.removeAll { uri -> photos.any { it.uri == uri && isHiddenPhotoFolder(it.relativePath, next) } }
     }
     var screen by remember { mutableStateOf("home") } // home, gallery, editAlbums, uploadAlbums, albumPhotos, trash, trashAlbumPhotos
+    // Track the previous screen so leaving either album list always clears its management selection.
+    var previousScreen by remember { mutableStateOf(screen) }
     var activeAlbum by remember { mutableStateOf<PhotoAlbum?>(null) }
     var activeTrashAlbumPath by remember { mutableStateOf<String?>(null) }
     val trashedPhotos = remember { mutableStateListOf<TrashPhotoEntry>() }
+    val trashPrefs = remember(context) { context.getSharedPreferences("trash_management", android.content.Context.MODE_PRIVATE) }
+    var deletedAlbumPaths by remember { mutableStateOf(trashPrefs.getStringSet("deleted_album_paths", emptySet()).orEmpty().toSet()) }
+    fun persistDeletedAlbumPaths(paths: Set<String>) {
+        if (paths == deletedAlbumPaths) return
+        deletedAlbumPaths = paths.toSet()
+        trashPrefs.edit().putStringSet("deleted_album_paths", paths.toSet()).apply()
+    }
+    var pendingAlbumTrashUris by remember { mutableStateOf<Map<String, Set<Uri>>>(emptyMap()) }
+    var trashRefreshGeneration by remember { mutableIntStateOf(0) }
     var trashLoading by remember { mutableStateOf(false) }
     var trashTab by remember { mutableStateOf("all") }
     var hasAllFilesAccess by remember {
@@ -487,7 +498,7 @@ private fun PhotoEditorApp() {
     fun uniqueAlbumPath(name: String): String {
         val base = "${Environment.DIRECTORY_PICTURES}/PhotoEditor/"
         val safe = name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "").ifBlank { "새 편집 앨범" }
-        val existing = photos.map { it.relativePath }.toSet()
+        val existing = photos.map { it.relativePath }.toSet() + deletedAlbumPaths
         var candidateName = safe
         var suffix = 2
         while ("$base$candidateName/" in existing) {
@@ -510,14 +521,22 @@ private fun PhotoEditorApp() {
             trashedPhotos.clear()
             return
         }
+        val generation = ++trashRefreshGeneration
         scope.launch {
             trashLoading = true
-            val found = runCatching { queryTrashedPhotos(context) }.getOrElse {
+            val result = runCatching { queryTrashedPhotos(context) }
+            if (generation != trashRefreshGeneration) return@launch
+            result.onSuccess { found ->
+                trashedPhotos.clear()
+                trashedPhotos.addAll(found)
+                // Only prune on a successful, fully authorized query.
+                if (Environment.isExternalStorageManager() && hasFullGalleryReadAccess(context) && moveToTrashBatches.isEmpty()) {
+                    val remainingPaths = found.map { it.relativePath }.toSet()
+                    persistDeletedAlbumPaths(deletedAlbumPaths.intersect(remainingPaths))
+                }
+            }.onFailure {
                 infoMessage = "휴지통을 불러오지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
-                emptyList()
             }
-            trashedPhotos.clear()
-            trashedPhotos.addAll(found)
             trashLoading = false
         }
     }
@@ -534,7 +553,8 @@ private fun PhotoEditorApp() {
                 val existingNames = photos
                     .filter { it.relativePath.startsWith(base) && it.relativePath != album.relativePath }
                     .map { it.relativePath.trimEnd('/').substringAfterLast('/') }
-                    .toSet()
+                    .toSet() + deletedAlbumPaths.filter { it.startsWith(base) && it != album.relativePath }
+                    .map { it.trimEnd('/').substringAfterLast('/') }
                 var candidate = safeName
                 var suffix = 2
                 while (candidate in existingNames) {
@@ -585,6 +605,11 @@ private fun PhotoEditorApp() {
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
+            val completedUris = moveToTrashBatches.getOrNull(moveToTrashBatchIndex).orEmpty().toSet()
+            val remaining = pendingAlbumTrashUris.mapValues { (_, uris) -> uris - completedUris }
+            val completedPaths = remaining.filterValues { it.isEmpty() }.keys
+            persistDeletedAlbumPaths(deletedAlbumPaths + completedPaths)
+            pendingAlbumTrashUris = remaining.filterValues { it.isNotEmpty() }
             val nextIndex = moveToTrashBatchIndex + 1
             if (nextIndex < moveToTrashBatches.size) {
                 moveToTrashBatchIndex = nextIndex
@@ -597,6 +622,7 @@ private fun PhotoEditorApp() {
                     moveToTrashLauncherRef?.launch(IntentSenderRequest.Builder(request.intentSender).build())
                 }.onFailure {
                     moveToTrashBatches = emptyList()
+                    pendingAlbumTrashUris = emptyMap()
                     advanceEditorAfterTrash = false
                     clearAlbumSelectionAfterTrash = false
                     infoMessage = "휴지통으로 이동하지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
@@ -607,6 +633,7 @@ private fun PhotoEditorApp() {
                 val shouldAdvance = advanceEditorAfterTrash
                 val shouldClearAlbumSelection = clearAlbumSelectionAfterTrash
                 moveToTrashBatches = emptyList()
+                pendingAlbumTrashUris = emptyMap()
                 moveToTrashBatchIndex = 0
                 advanceEditorAfterTrash = false
                 clearAlbumSelectionAfterTrash = false
@@ -620,6 +647,7 @@ private fun PhotoEditorApp() {
             }
         } else {
             moveToTrashBatches = emptyList()
+            pendingAlbumTrashUris = emptyMap()
             moveToTrashBatchIndex = 0
             advanceEditorAfterTrash = false
             clearAlbumSelectionAfterTrash = false
@@ -691,13 +719,14 @@ private fun PhotoEditorApp() {
     }
     permanentDeleteLauncherRef = permanentDeleteLauncher
 
-    fun requestMoveToTrash(uris: List<Uri>, advanceEditor: Boolean = false, clearAlbumSelection: Boolean = false) {
+    fun requestMoveToTrash(uris: List<Uri>, advanceEditor: Boolean = false, clearAlbumSelection: Boolean = false, deletedAlbums: List<PhotoAlbum> = emptyList()) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             infoMessage = "시스템 휴지통은 Android 11 이상에서 지원됩니다. 사진은 삭제하지 않았습니다."
             return
         }
         val batches = uris.distinct().chunked(2000)
         if (batches.isEmpty()) return
+        pendingAlbumTrashUris = deletedAlbums.associate { it.relativePath to it.photos.map(PhotoEntry::uri).toSet() }.filterValues { it.isNotEmpty() }
         moveToTrashBatches = batches
         moveToTrashBatchIndex = 0
         advanceEditorAfterTrash = advanceEditor
@@ -707,6 +736,7 @@ private fun PhotoEditorApp() {
             moveToTrashLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
         }.onFailure {
             moveToTrashBatches = emptyList()
+            pendingAlbumTrashUris = emptyMap()
             advanceEditorAfterTrash = false
             clearAlbumSelectionAfterTrash = false
             infoMessage = "휴지통으로 이동하지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
@@ -816,6 +846,17 @@ private fun PhotoEditorApp() {
         }
     }
 
+    LaunchedEffect(screen) {
+        val wasAlbumList = previousScreen == "editAlbums" || previousScreen == "uploadAlbums"
+        if (wasAlbumList && screen != previousScreen) {
+            // Clear selection when leaving either album list, including switching
+            // directly between editAlbums and uploadAlbums.
+            selectedAlbumPaths.clear()
+            albumManagementMode = false
+        }
+        previousScreen = screen
+    }
+
     LaunchedEffect(screen, hasAllFilesAccess, hasFullGalleryAccess) {
         if (screen == "trash" && hasAllFilesAccess && hasFullGalleryAccess) refreshTrash()
     }
@@ -906,13 +947,13 @@ private fun PhotoEditorApp() {
         val uploadPhotos = currentDevicePhotos.filter {
             it.relativePath.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/")
         }
-        val trashAlbums = trashedPhotos.filter { isPhotoEditorAlbumPath(it.relativePath) }
+        val trashAlbums = trashedPhotos.filter { it.relativePath in deletedAlbumPaths }
             .groupBy { it.relativePath }
             .map { (path, items) ->
                 TrashAlbum(path.trimEnd('/').substringAfterLast('/').ifBlank { "앨범" }, path, items.sortedByDescending { it.expiresAt })
             }
             .sortedByDescending { it.photos.maxOfOrNull { photo -> photo.expiresAt } ?: 0L }
-        val trashLoosePhotos = trashedPhotos.filterNot { isPhotoEditorAlbumPath(it.relativePath) }
+        val trashLoosePhotos = trashedPhotos.filter { it.relativePath !in deletedAlbumPaths }
             .sortedByDescending { it.expiresAt }
         fun makeAlbums(items: List<PhotoEntry>): List<PhotoAlbum> =
             items.groupBy { it.relativePath.ifBlank { "${Environment.DIRECTORY_PICTURES}/PhotoEditor/" } }
@@ -942,12 +983,12 @@ private fun PhotoEditorApp() {
                         }
                     }
                 }
-                AnimatedVisibility(visible = screen == "editAlbums" && albumManagementMode) {
+                AnimatedVisibility(visible = (screen == "editAlbums" || screen == "uploadAlbums") && albumManagementMode) {
                     Row(
                         Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        AlbumManagementButton("pencil-line", "앨범명 변경", selectedAlbumPaths.size == 1, Modifier.weight(1f)) {
+                        AlbumManagementButton("pencil-line", "앨범명 변경", screen == "editAlbums" && selectedAlbumPaths.size == 1, Modifier.weight(1f)) {
                             val album = editAlbums.firstOrNull { it.relativePath == selectedAlbumPaths.firstOrNull() }
                             if (album != null) {
                                 renameAlbumName = album.name
@@ -959,7 +1000,7 @@ private fun PhotoEditorApp() {
                         AlbumManagementButton("trash", "앨범 삭제", selectedAlbumPaths.isNotEmpty(), Modifier.weight(1f)) {
                             showDeleteAlbumDialog = true
                         }
-                        AlbumManagementButton("scaling", "용량 조절", selectedAlbumPaths.size == 1, Modifier.weight(1f)) {
+                        AlbumManagementButton("scaling", "용량 조절", screen == "editAlbums" && selectedAlbumPaths.size == 1, Modifier.weight(1f)) {
                             infoMessage = "앨범 단위 용량 조절은 다음 단계에서 연결할 예정입니다."
                         }
                     }
@@ -1259,13 +1300,13 @@ private fun PhotoEditorApp() {
                                             .pointerInput(album.relativePath, albumManagementMode) {
                                                 detectTapGestures(
                                                     onLongPress = {
-                                                        if (screen == "editAlbums") {
+                                                        if (screen == "editAlbums" || screen == "uploadAlbums") {
                                                             albumManagementMode = true
                                                             if (album.relativePath !in selectedAlbumPaths) selectedAlbumPaths.add(album.relativePath)
                                                         }
                                                     },
                                                     onTap = {
-                                                        if (screen == "editAlbums" && albumManagementMode) {
+                                                        if ((screen == "editAlbums" || screen == "uploadAlbums") && albumManagementMode) {
                                                             if (album.relativePath in selectedAlbumPaths) selectedAlbumPaths.remove(album.relativePath)
                                                             else selectedAlbumPaths.add(album.relativePath)
                                                             if (selectedAlbumPaths.isEmpty()) albumManagementMode = false
@@ -1485,7 +1526,7 @@ private fun PhotoEditorApp() {
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteAlbumDialog = false
-                    requestMoveToTrash(targetAlbums.flatMap { it.photos.map(PhotoEntry::uri) }, clearAlbumSelection = true)
+                    requestMoveToTrash(targetAlbums.flatMap { it.photos.map(PhotoEntry::uri) }, clearAlbumSelection = true, deletedAlbums = targetAlbums)
                 }) { Text("삭제", color = Color(0xFFC65C5C)) }
             },
             dismissButton = { TextButton(onClick = { showDeleteAlbumDialog = false }) { Text("취소") } }
@@ -1557,6 +1598,9 @@ private fun TrashScreenContent(
     onDeleteAlbum: (TrashAlbum) -> Unit,
     onOpenPhoto: (TrashPhotoEntry) -> Unit
 ) {
+    var subFilter by remember(selectedTab) { mutableStateOf<String?>(null) }
+    val visibleAlbums = albums.filter { subFilter == null || selectedTab != "albums" || trashPhotoTypeIcon(it.relativePath) == subFilter }
+    val visiblePhotos = loosePhotos.filter { subFilter == null || selectedTab != "photos" || trashPhotoTypeIcon(it.relativePath) == subFilter }
     val totalBytes = allPhotos.sumOf { it.sizeBytes }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1585,24 +1629,37 @@ private fun TrashScreenContent(
                 TrashFilterTab("사진 ${loosePhotos.size}", selectedTab == "photos", Modifier.weight(1f)) { onTabChange("photos") }
             }
         }
+        if (selectedTab != "all") {
+            item {
+                val filters = if (selectedTab == "albums") listOf("crop" to "편집 앨범", "minimize-2" to "용량조절 앨범")
+                else listOf("camera" to "원본 사진", "crop" to "편집 사진", "minimize-2" to "용량조절 사진")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    filters.forEach { (key, label) ->
+                        TrashFilterTab(label, subFilter == key, Modifier.weight(1f)) {
+                            subFilter = if (subFilter == key) null else key
+                        }
+                    }
+                }
+            }
+        }
         if (selectedTab != "photos") {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("앨범", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
-                    Text("${albums.size}개", color = Muted, fontSize = 12.sp)
+                    Text("${visibleAlbums.size}개", color = Muted, fontSize = 12.sp)
                 }
             }
-            if (albums.isEmpty()) {
+            if (visibleAlbums.isEmpty()) {
                 item { Text("휴지통에 보관된 앨범이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
             } else {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TrashAlbumCard(albums.first(), Modifier.fillMaxWidth(), wide = true,
-                            onOpen = { onOpenAlbum(albums.first()) },
-                            onRestore = { onRestoreAlbum(albums.first()) },
-                            onDelete = { onDeleteAlbum(albums.first()) })
-                        albums.drop(1).chunked(2).forEach { pair ->
+                        TrashAlbumCard(visibleAlbums.first(), Modifier.fillMaxWidth(), wide = true,
+                            onOpen = { onOpenAlbum(visibleAlbums.first()) },
+                            onRestore = { onRestoreAlbum(visibleAlbums.first()) },
+                            onDelete = { onDeleteAlbum(visibleAlbums.first()) })
+                        visibleAlbums.drop(1).chunked(2).forEach { pair ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 pair.forEach { album ->
                                     TrashAlbumCard(album, Modifier.weight(1f), wide = false,
@@ -1622,13 +1679,13 @@ private fun TrashScreenContent(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
-                    Text("${loosePhotos.size}장", color = Muted, fontSize = 12.sp)
+                    Text("${visiblePhotos.size}장", color = Muted, fontSize = 12.sp)
                 }
             }
-            if (loosePhotos.isEmpty()) {
+            if (visiblePhotos.isEmpty()) {
                 item { Text("휴지통에 보관된 사진이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
             } else {
-                items(loosePhotos.chunked(3)) { rowPhotos ->
+                items(visiblePhotos.chunked(3)) { rowPhotos ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         rowPhotos.forEach { photo ->
                             TrashPhotoCard(photo, Modifier.weight(1f)) { onOpenPhoto(photo) }

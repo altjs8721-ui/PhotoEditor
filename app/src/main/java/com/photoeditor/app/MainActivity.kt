@@ -162,8 +162,6 @@ private data class TrashAlbum(
     val earliestExpiry: Long get() = photos.map { it.expiresAt }.filter { it > 0L }.minOrNull() ?: 0L
 }
 
-private fun TrashPhotoEntry.asPhotoEntry() = PhotoEntry(uri, name, date, relativePath)
-
 private fun formatBytes(bytes: Long): String = when {
     bytes < 1024L -> "$bytes B"
     bytes < 1024L * 1024L -> String.format(Locale.getDefault(), "%.1f KB", bytes / 1024.0)
@@ -178,6 +176,24 @@ private fun trashPhotoTypeIcon(relativePath: String): String {
         path == "Pictures/PhotoEditor" || path.startsWith("Pictures/PhotoEditor/") -> "crop"
         else -> "camera"
     }
+}
+
+private fun trashTypeLabel(relativePath: String): String = when (trashPhotoTypeIcon(relativePath)) {
+    "minimize-2" -> "용량"
+    "crop" -> "편집"
+    else -> "원본"
+}
+
+private const val TRASH_FILTER_ALL = "all"
+private const val TRASH_FILTER_ORIGINAL = "original"
+private const val TRASH_FILTER_EDITED = "edited"
+private const val TRASH_FILTER_COMPRESSED = "compressed"
+
+private fun trashFilterMatches(relativePath: String, subFilter: String): Boolean = when (subFilter) {
+    TRASH_FILTER_ORIGINAL -> trashPhotoTypeIcon(relativePath) == "camera"
+    TRASH_FILTER_EDITED -> trashPhotoTypeIcon(relativePath) == "crop"
+    TRASH_FILTER_COMPRESSED -> trashPhotoTypeIcon(relativePath) == "minimize-2"
+    else -> true
 }
 
 private fun trashExpiryLabel(expiresAt: Long): String {
@@ -363,6 +379,7 @@ private fun PhotoEditorApp() {
     var trashRefreshGeneration by remember { mutableIntStateOf(0) }
     var trashLoading by remember { mutableStateOf(false) }
     var trashTab by remember { mutableStateOf("all") }
+    var trashSubFilter by remember { mutableStateOf(TRASH_FILTER_ALL) }
     val selectedTrashUris = remember { mutableStateListOf<Uri>() }
     var hasAllFilesAccess by remember {
         mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager())
@@ -942,6 +959,15 @@ private fun PhotoEditorApp() {
             selectedAlbumPaths.clear()
             albumManagementMode = false
         }
+        if (screen == "trash" && previousScreen != "trash" && previousScreen != "trashAlbumPhotos") {
+            // Entering the trash screen from elsewhere starts with the full list.
+            trashSubFilter = TRASH_FILTER_ALL
+        }
+        if (previousScreen != screen && (screen == "trash" || screen == "trashAlbumPhotos")) {
+            // 휴지통 화면을 드나들 때 이전 화면의 선택 상태가 남지 않도록 정리한다.
+            selectedTrashUris.clear()
+        }
+        if (screen != "trash" && screen != "trashAlbumPhotos") selectedTrashUris.clear()
         previousScreen = screen
     }
 
@@ -952,7 +978,11 @@ private fun PhotoEditorApp() {
     val inEditor = editorQueue.isNotEmpty() && editorIndex in editorQueue.indices
     BackHandler(enabled = inEditor) { showExitDialog = true }
     BackHandler(enabled = !inEditor && screen != "home") {
-        if (screen == "trash" && selectedTrashUris.isNotEmpty()) { selectedTrashUris.clear(); return@BackHandler }
+        if ((screen == "trash" || screen == "trashAlbumPhotos") && selectedTrashUris.isNotEmpty()) {
+            selectedTrashUris.clear()
+            return@BackHandler
+        }
+        if (screen == "trashAlbumPhotos") selectedTrashUris.clear()
         screen = when (screen) {
             "hiddenFolders" -> "settings"
             "settings" -> "home"
@@ -1052,6 +1082,22 @@ private fun PhotoEditorApp() {
             .sortedByDescending { it.photos.maxOfOrNull { photo -> photo.expiresAt } ?: 0L }
         val trashLoosePhotos = trashedPhotos.filter { it.relativePath !in deletedAlbumPaths }
             .sortedByDescending { it.expiresAt }
+        fun toggleTrashSelection(uris: List<Uri>) {
+            val next = selectedTrashUris.toMutableSet()
+            if (uris.isNotEmpty() && uris.all { it in next }) next.removeAll(uris.toSet()) else next.addAll(uris)
+            selectedTrashUris.clear()
+            selectedTrashUris.addAll(next)
+        }
+        val visibleTrashAlbums = trashAlbums.filter { trashFilterMatches(it.relativePath, trashSubFilter) }
+        val visibleTrashPhotos = trashLoosePhotos.filter { trashFilterMatches(it.relativePath, trashSubFilter) }
+        val displayedTrashUris = if (screen == "trashAlbumPhotos") {
+            trashAlbums.firstOrNull { it.relativePath == activeTrashAlbumPath }?.photos?.map { it.uri }.orEmpty()
+        } else when (trashTab) {
+            "albums" -> visibleTrashAlbums.flatMap { it.photos }.map { it.uri }
+            "photos" -> visibleTrashPhotos.map { it.uri }
+            else -> visibleTrashAlbums.flatMap { it.photos }.map { it.uri } + visibleTrashPhotos.map { it.uri }
+        }.distinct()
+        val trashAllDisplayedSelected = displayedTrashUris.isNotEmpty() && displayedTrashUris.all { it in selectedTrashUris }
         fun makeAlbums(items: List<PhotoEntry>): List<PhotoAlbum> =
             items.groupBy { it.relativePath.ifBlank { "${Environment.DIRECTORY_PICTURES}/PhotoEditor/" } }
                 .map { (path, albumPhotos) ->
@@ -1113,19 +1159,25 @@ private fun PhotoEditorApp() {
                 Modifier.fillMaxSize().padding(padding)
                     .padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 12.dp)
             ) {
-                if (screen != "trash") Row(
+                Row(
                     Modifier.fillMaxWidth().height(44.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (screen != "home" && screen != "settings" && screen != "hiddenFolders") {
                         Box(
                             Modifier.size(40.dp).clip(CircleShape).clickable {
-                                screen = when (screen) {
-                                    "albumPhotos" -> if (activeAlbum?.relativePath?.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/") == true) "uploadAlbums" else "editAlbums"
-                                    "trashAlbumPhotos" -> "trash"
-                                    else -> "home"
+                                if ((screen == "trash" || screen == "trashAlbumPhotos") && selectedTrashUris.isNotEmpty()) {
+                                    // 선택 모드에서는 뒤로가기가 선택 해제로 동작한다.
+                                    selectedTrashUris.clear()
+                                } else {
+                                    if (screen == "trashAlbumPhotos") selectedTrashUris.clear()
+                                    screen = when (screen) {
+                                        "albumPhotos" -> if (activeAlbum?.relativePath?.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/") == true) "uploadAlbums" else "editAlbums"
+                                        "trashAlbumPhotos" -> "trash"
+                                        else -> "home"
+                                    }
+                                    selected.clear()
                                 }
-                                selected.clear()
                             },
                             contentAlignment = Alignment.Center
                         ) {
@@ -1142,13 +1194,35 @@ private fun PhotoEditorApp() {
                             "albumPhotos" -> activeAlbum?.let { selectedAlbum ->
                                 (editAlbums + uploadAlbums).firstOrNull { it.relativePath == selectedAlbum.relativePath }?.name ?: selectedAlbum.name
                             } ?: "앨범"
-                            "trash" -> "휴지통"
-                            "trashAlbumPhotos" -> trashAlbums.firstOrNull { it.relativePath == activeTrashAlbumPath }?.name ?: "휴지통 앨범"
+                            "trash" -> if (selectedTrashUris.isNotEmpty()) "${selectedTrashUris.size}개 선택됨" else "휴지통"
+                            "trashAlbumPhotos" -> if (selectedTrashUris.isNotEmpty()) "${selectedTrashUris.size}개 선택됨"
+                                else trashAlbums.firstOrNull { it.relativePath == activeTrashAlbumPath }?.name ?: "휴지통 앨범"
                             else -> "PhotoEditor"
                         },
                         color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold,
                         modifier = if (screen == "gallery") Modifier.weight(1f) else Modifier
                     )
+                    if (screen == "trash" || screen == "trashAlbumPhotos") {
+                        Spacer(Modifier.weight(1f))
+                        Box(
+                            Modifier.size(44.dp).clip(CircleShape)
+                                .clickable(enabled = displayedTrashUris.isNotEmpty()) {
+                                    if (trashAllDisplayedSelected) {
+                                        selectedTrashUris.clear()
+                                    } else {
+                                        selectedTrashUris.clear()
+                                        selectedTrashUris.addAll(displayedTrashUris)
+                                    }
+                                }
+                                .semantics { contentDescription = "전체 선택" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            LucideIcon(
+                                "check-check", Modifier.size(23.dp),
+                                color = if (trashAllDisplayedSelected) Accent else Ink
+                            )
+                        }
+                    }
                     if (screen == "gallery") {
                         Box(Modifier.size(44.dp).clip(CircleShape).clickable { showGalleryCalendar = true }
                             .semantics { contentDescription = "날짜 조회" }, contentAlignment = Alignment.Center) {
@@ -1500,25 +1574,40 @@ private fun PhotoEditorApp() {
                             }
                             else -> {
                                 TrashScreenContent(
-                                    onBack = { if (selectedTrashUris.isNotEmpty()) selectedTrashUris.clear() else screen = "home" },
                                     allPhotos = trashedPhotos.toList(),
-                                    albums = trashAlbums,
-                                    loosePhotos = trashLoosePhotos,
+                                    albums = visibleTrashAlbums,
+                                    photos = visibleTrashPhotos,
                                     selectedTab = trashTab,
+                                    subFilter = trashSubFilter,
                                     selectedUris = selectedTrashUris.toSet(),
-                                    onTabChange = { trashTab = it; selectedTrashUris.clear() },
+                                    onTabChange = { tab ->
+                                        trashTab = tab
+                                        trashSubFilter = TRASH_FILTER_ALL
+                                        selectedTrashUris.clear()
+                                    },
+                                    onSubFilterChange = { filter ->
+                                        trashSubFilter = filter
+                                        selectedTrashUris.clear()
+                                    },
                                     onSelectionChange = { next ->
                                         selectedTrashUris.clear()
                                         selectedTrashUris.addAll(next)
                                     },
+                                    onClearSelection = { selectedTrashUris.clear() },
                                     onRestoreSelected = { uris -> requestRestore(uris) },
                                     onDeleteSelected = { uris -> requestPermanentDelete(uris, "선택한 항목") },
+                                    onEmptyTrash = {
+                                        if (trashedPhotos.isNotEmpty()) {
+                                            requestPermanentDelete(trashedPhotos.map { it.uri }, "휴지통 전체")
+                                        }
+                                    },
                                     onOpenPhoto = { photo ->
                                         selectedTrashPhoto = photo
                                         showTrashPhotoDialog = true
                                     },
                                     onOpenAlbum = { album ->
                                         activeTrashAlbumPath = album.relativePath
+                                        selectedTrashUris.clear()
                                         screen = "trashAlbumPhotos"
                                     }
                                 )
@@ -1528,32 +1617,54 @@ private fun PhotoEditorApp() {
                     "trashAlbumPhotos" -> {
                         val album = trashAlbums.firstOrNull { it.relativePath == activeTrashAlbumPath }
                         if (album == null || album.photos.isEmpty()) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center) {
                                 Text("휴지통에서 앨범 사진을 찾을 수 없어요.", color = Muted, fontSize = 14.sp)
+                                Spacer(Modifier.height(10.dp))
+                                TextButton(onClick = { selectedTrashUris.clear(); screen = "trash" }) { Text("휴지통으로 돌아가기") }
                             }
                         } else {
-                            Column(Modifier.fillMaxSize()) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("${album.photos.size}장 · ${formatBytes(album.sizeBytes)}", color = Muted, fontSize = 12.sp,
-                                        modifier = Modifier.weight(1f))
-                                    TextButton(onClick = { requestRestore(album.photos.map { it.uri }) }) { Text("앨범 복원") }
-                                    TextButton(onClick = { requestPermanentDelete(album.photos.map { it.uri }, "${album.name} 앨범") }) {
-                                        Text("영구 삭제", color = Color(0xFFC65C5C))
-                                    }
-                                }
-                                LazyVerticalGrid(
-                                    columns = GridCells.Fixed(3),
-                                    modifier = Modifier.fillMaxSize(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    items(album.photos, key = { it.uri.toString() }) { photo ->
-                                        TrashPhotoCard(photo, Modifier.fillMaxWidth()) {
-                                            selectedTrashPhoto = photo
-                                            showTrashPhotoDialog = true
+                            val albumSelection = selectedTrashUris.filter { uri -> album.photos.any { it.uri == uri } }
+                            Box(Modifier.fillMaxSize()) {
+                                Column(Modifier.fillMaxSize()) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("${album.photos.size}장 · ${formatBytes(album.sizeBytes)}", color = Muted, fontSize = 12.sp,
+                                            modifier = Modifier.weight(1f))
+                                        TextButton(onClick = { requestRestore(album.photos.map { it.uri }) }) { Text("앨범 복원") }
+                                        TextButton(onClick = { requestPermanentDelete(album.photos.map { it.uri }, "${album.name} 앨범") }) {
+                                            Text("영구 삭제", color = Color(0xFFC64B4B))
                                         }
                                     }
+                                    LazyVerticalGrid(
+                                        columns = GridCells.Fixed(3),
+                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        contentPadding = PaddingValues(bottom = if (albumSelection.isNotEmpty()) 78.dp else 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        items(album.photos, key = { it.uri.toString() }) { photo ->
+                                            TrashPhotoCard(
+                                                photo, Modifier.fillMaxWidth(),
+                                                selected = photo.uri in albumSelection,
+                                                selectionMode = albumSelection.isNotEmpty(),
+                                                onSelect = { toggleTrashSelection(listOf(photo.uri)) },
+                                                onOpen = {
+                                                    selectedTrashPhoto = photo
+                                                    showTrashPhotoDialog = true
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                if (albumSelection.isNotEmpty()) {
+                                    TrashSelectionBar(
+                                        modifier = Modifier.align(Alignment.BottomCenter)
+                                            .padding(horizontal = 2.dp, vertical = 4.dp),
+                                        onClear = { selectedTrashUris.clear() },
+                                        onRestore = { requestRestore(albumSelection.toList()) },
+                                        onDelete = { requestPermanentDelete(albumSelection.toList(), "${album.name} 앨범 선택") }
+                                    )
                                 }
                             }
                         }
@@ -1732,24 +1843,41 @@ private fun PhotoEditorApp() {
 
     if (showTrashPhotoDialog) {
         selectedTrashPhoto?.let { photo ->
-            androidx.compose.ui.window.Dialog(
+            AlertDialog(
                 onDismissRequest = { showTrashPhotoDialog = false; selectedTrashPhoto = null },
-                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-            ) {
-                var bitmap by remember(photo.uri) { mutableStateOf<Bitmap?>(null) }
-                var loaded by remember(photo.uri) { mutableStateOf(false) }
-                LaunchedEffect(photo.uri) {
-                    bitmap = withContext(Dispatchers.IO) { decodeTrashPreview(context, photo.uri, 2048) }
-                    loaded = true
-                }
-                Box(Modifier.fillMaxSize().background(Color.Black)) {
-                    bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
-                    if (bitmap == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        if (!loaded) CircularProgressIndicator(color = Color.White) else Text("사진을 불러올 수 없어요.", color = Color.White)
+                title = { Text(photo.name, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // 다이얼로그 상단에 미리보기를 두고 바로 아래에서 복원·영구 삭제를 선택한다.
+                        TrashPreviewImage(
+                            photo,
+                            Modifier.fillMaxWidth().height(200.dp),
+                            contentScale = ContentScale.Fit
+                        )
+                        Text(
+                            "${trashTypeLabel(photo.relativePath)} · ${formatBytes(photo.sizeBytes)} · ${trashExpiryLabel(photo.expiresAt)}",
+                            color = Muted, fontSize = 12.sp
+                        )
                     }
-                    Text("‹", color = Color.White, fontSize = 32.sp, modifier = Modifier.align(Alignment.TopStart).clickable { showTrashPhotoDialog = false; selectedTrashPhoto = null }.padding(16.dp))
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showTrashPhotoDialog = false
+                        selectedTrashPhoto = null
+                        requestRestore(listOf(photo.uri))
+                    }) { Text("복원") }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = {
+                            showTrashPhotoDialog = false
+                            selectedTrashPhoto = null
+                            requestPermanentDelete(listOf(photo.uri), "사진")
+                        }) { Text("영구 삭제", color = Color(0xFFC64B4B)) }
+                        TextButton(onClick = { showTrashPhotoDialog = false; selectedTrashPhoto = null }) { Text("닫기") }
+                    }
                 }
-            }
+            )
         }
     }
 
@@ -1788,37 +1916,23 @@ private fun PhotoEditorApp() {
 
 @Composable
 private fun TrashScreenContent(
-    onBack: () -> Unit,
     allPhotos: List<TrashPhotoEntry>,
     albums: List<TrashAlbum>,
-    loosePhotos: List<TrashPhotoEntry>,
+    photos: List<TrashPhotoEntry>,
     selectedTab: String,
+    subFilter: String,
     selectedUris: Set<Uri>,
     onTabChange: (String) -> Unit,
+    onSubFilterChange: (String) -> Unit,
     onSelectionChange: (Set<Uri>) -> Unit,
+    onClearSelection: () -> Unit,
     onRestoreSelected: (List<Uri>) -> Unit,
     onDeleteSelected: (List<Uri>) -> Unit,
+    onEmptyTrash: () -> Unit,
     onOpenPhoto: (TrashPhotoEntry) -> Unit,
     onOpenAlbum: (TrashAlbum) -> Unit
 ) {
-    var subFilter by remember(selectedTab) { mutableStateOf("all") }
-    val visibleAlbums = albums.filter {
-        subFilter == "all" || (subFilter == "edited" && trashPhotoTypeIcon(it.relativePath) == "crop") ||
-                (subFilter == "compressed" && trashPhotoTypeIcon(it.relativePath) == "minimize-2")
-    }
-    val visiblePhotos = loosePhotos.filter {
-        subFilter == "all" || (subFilter == "edited" && trashPhotoTypeIcon(it.relativePath) == "crop") ||
-                (subFilter == "compressed" && trashPhotoTypeIcon(it.relativePath) == "minimize-2")
-    }
-    val displayedUris = when (selectedTab) {
-        "albums" -> visibleAlbums.flatMap { it.photos }.map { it.uri }
-        "photos" -> visiblePhotos.map { it.uri }
-        else -> visibleAlbums.flatMap { it.photos }.map { it.uri } + visiblePhotos.map { it.uri }
-    }.distinct()
-    val allDisplayedSelected = displayedUris.isNotEmpty() && displayedUris.all { it in selectedUris }
-    var manualSelection by remember(selectedTab, subFilter) { mutableStateOf(false) }
-    val selectionMode = selectedUris.isNotEmpty() || manualSelection
-    val selectedCount = visibleAlbums.count { a -> selectedTab != "photos" && a.photos.all { it.uri in selectedUris } } + visiblePhotos.count { selectedTab != "albums" && it.uri in selectedUris }
+    val selectionMode = selectedUris.isNotEmpty()
 
     fun toggleUris(uris: List<Uri>) {
         val next = selectedUris.toMutableSet()
@@ -1827,191 +1941,137 @@ private fun TrashScreenContent(
         onSelectionChange(next)
     }
 
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(bottom = if (selectionMode) 104.dp else 16.dp)
-        ) {
-            item {
-                Row(
-                    Modifier.fillMaxWidth().height(44.dp),
-                    verticalAlignment = Alignment.CenterVertically
+    Column(Modifier.fillMaxSize()) {
+        TrashSummaryBar(
+            totalCount = allPhotos.size,
+            totalBytes = allPhotos.sumOf { it.sizeBytes },
+            onEmptyTrash = onEmptyTrash
+        )
+        Spacer(Modifier.height(8.dp))
+        if (allPhotos.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("휴지통이 비어 있어요.", color = Muted, fontSize = 14.sp)
+            }
+        } else {
+            Box(Modifier.fillMaxSize()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = if (selectionMode) 84.dp else 16.dp)
                 ) {
-                    Box(Modifier.size(40.dp).clickable(onClick = onBack), contentAlignment = Alignment.Center) { Text("‹", color = Ink, fontSize = 32.sp) }
-                    Text(
-                        if (selectionMode) "${selectedCount}개 선택됨" else "휴지통",
-                        color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Box(
-                        Modifier.size(44.dp).clip(CircleShape)
-                            .clickable(enabled = displayedUris.isNotEmpty()) {
-                                if (allDisplayedSelected) onSelectionChange(selectedUris - displayedUris.toSet())
-                                else onSelectionChange(selectedUris + displayedUris)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        LucideIcon(
-                            "check-check", Modifier.size(23.dp),
-                            color = if (allDisplayedSelected) Accent else Ink
-                        )
-                    }
-                }
-            }
-            item {
-                Text(
-                    "30일 경과 후 자동 삭제됩니다.",
-                    color = Muted, fontSize = 12.sp,
-                    modifier = Modifier.padding(bottom = 2.dp)
-                )
-            }
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TrashFilterTab("전체", selectedTab == "all", Modifier.weight(1f)) { onTabChange("all") }
-                    TrashFilterTab("앨범", selectedTab == "albums", Modifier.weight(1f)) { onTabChange("albums") }
-                    TrashFilterTab("사진", selectedTab == "photos", Modifier.weight(1f)) { onTabChange("photos") }
-                }
-            }
-            if (selectedTab != "all") {
-                item {
-                    val filters = if (selectedTab == "albums") {
-                        listOf("all" to "전체", "edited" to "편집한 앨범", "compressed" to "용량 조절한 앨범")
-                    } else {
-                        listOf("all" to "전체", "edited" to "편집한 사진", "compressed" to "용량 조절한 사진")
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        filters.forEach { (key, label) ->
-                            TrashFilterTab(label, subFilter == key, Modifier.weight(1f)) {
-                                subFilter = key
-                                onSelectionChange(emptySet())
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (selectedTab != "photos") {
-                item {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("앨범", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.weight(1f))
-                        Text("${visibleAlbums.size}개", color = Muted, fontSize = 12.sp)
-                    }
-                }
-                if (visibleAlbums.isEmpty()) {
-                    item { Text("휴지통에 보관된 앨범이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
-                } else {
                     item {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TrashAlbumCard(
-                                visibleAlbums.first(), Modifier.fillMaxWidth(), wide = true,
-                                selected = visibleAlbums.first().photos.all { it.uri in selectedUris },
-                                onSelect = { toggleUris(visibleAlbums.first().photos.map { it.uri }) },
-                                onOpen = {
-                                    if (selectionMode) toggleUris(visibleAlbums.first().photos.map { it.uri })
-                                    else onOpenAlbum(visibleAlbums.first())
-                                }
-                            )
-                            visibleAlbums.drop(1).chunked(2).forEach { pair ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    pair.forEach { album ->
-                                        TrashAlbumCard(
-                                            album, Modifier.weight(1f), wide = false,
-                                            selected = album.photos.all { it.uri in selectedUris },
-                                            onSelect = { toggleUris(album.photos.map { it.uri }) },
-                                            onOpen = {
-                                                if (selectionMode) toggleUris(album.photos.map { it.uri })
-                                                else onOpenAlbum(album)
-                                            }
-                                        )
-                                    }
-                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (selectedTab != "albums") {
-                item {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.weight(1f))
-                        Text("${visiblePhotos.size}장", color = Muted, fontSize = 12.sp)
-                        if (visiblePhotos.isNotEmpty()) {
-                            Text(
-                                "선택",
-                                color = Accent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.clickable {
-                                    manualSelection = true
-                                }.padding(start = 8.dp)
-                            )
-                        }
-                    }
-                }
-                if (visiblePhotos.isEmpty()) {
-                    item { Text("휴지통에 보관된 사진이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
-                } else {
-                    items(visiblePhotos.chunked(3)) { rowPhotos ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            rowPhotos.forEach { photo ->
-                                TrashPhotoCard(
-                                    photo, Modifier.weight(1f),
-                                    selected = photo.uri in selectedUris,
-                                    selectionMode = selectionMode,
-                                    onSelect = { toggleUris(listOf(photo.uri)) },
-                                    onOpen = { onOpenPhoto(photo) }
+                            TrashFilterTab("전체", selectedTab == "all", Modifier.weight(1f)) { onTabChange("all") }
+                            TrashFilterTab("앨범", selectedTab == "albums", Modifier.weight(1f)) { onTabChange("albums") }
+                            TrashFilterTab("사진", selectedTab == "photos", Modifier.weight(1f)) { onTabChange("photos") }
+                        }
+                    }
+                    if (selectedTab != "all") {
+                        item {
+                            // 짧은 라벨과 아이콘으로 정리해 작은 화면에서도 한 줄에 유지한다.
+                            val filters: List<Triple<String, String, String?>> = if (selectedTab == "albums") {
+                                listOf(
+                                    Triple(TRASH_FILTER_ALL, "전체", null),
+                                    Triple(TRASH_FILTER_EDITED, "편집", "crop"),
+                                    Triple(TRASH_FILTER_COMPRESSED, "용량", "minimize-2")
+                                )
+                            } else {
+                                listOf(
+                                    Triple(TRASH_FILTER_ALL, "전체", null),
+                                    Triple(TRASH_FILTER_ORIGINAL, "원본", "camera"),
+                                    Triple(TRASH_FILTER_EDITED, "편집", "crop"),
+                                    Triple(TRASH_FILTER_COMPRESSED, "용량", "minimize-2")
                                 )
                             }
-                            repeat(3 - rowPhotos.size) { Spacer(Modifier.weight(1f)) }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                filters.forEach { (key, label, icon) ->
+                                    TrashFilterTab(label, subFilter == key, Modifier.weight(1f), icon) {
+                                        onSubFilterChange(key)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (selectedTab != "photos") {
+                        item {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("앨범", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.weight(1f))
+                                Text("${albums.size}개", color = Muted, fontSize = 12.sp)
+                            }
+                        }
+                        if (albums.isEmpty()) {
+                            item { Text("휴지통에 보관된 앨범이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
+                        } else {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TrashAlbumCard(
+                                        albums.first(), Modifier.fillMaxWidth(), wide = true,
+                                        selected = albums.first().photos.all { it.uri in selectedUris },
+                                        onSelect = { toggleUris(albums.first().photos.map { it.uri }) },
+                                        onOpen = {
+                                            if (selectionMode) toggleUris(albums.first().photos.map { it.uri })
+                                            else onOpenAlbum(albums.first())
+                                        }
+                                    )
+                                    albums.drop(1).chunked(2).forEach { pair ->
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            pair.forEach { album ->
+                                                TrashAlbumCard(
+                                                    album, Modifier.weight(1f), wide = false,
+                                                    selected = album.photos.all { it.uri in selectedUris },
+                                                    onSelect = { toggleUris(album.photos.map { it.uri }) },
+                                                    onOpen = {
+                                                        if (selectionMode) toggleUris(album.photos.map { it.uri })
+                                                        else onOpenAlbum(album)
+                                                    }
+                                                )
+                                            }
+                                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (selectedTab != "albums") {
+                        item {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.weight(1f))
+                                Text("${photos.size}장", color = Muted, fontSize = 12.sp)
+                            }
+                        }
+                        if (photos.isEmpty()) {
+                            item { Text("휴지통에 보관된 사진이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
+                        } else {
+                            items(photos.chunked(3)) { rowPhotos ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    rowPhotos.forEach { photo ->
+                                        TrashPhotoCard(
+                                            photo, Modifier.weight(1f),
+                                            selected = photo.uri in selectedUris,
+                                            selectionMode = selectionMode,
+                                            onSelect = { toggleUris(listOf(photo.uri)) },
+                                            onOpen = { onOpenPhoto(photo) }
+                                        )
+                                    }
+                                    repeat(3 - rowPhotos.size) { Spacer(Modifier.weight(1f)) }
+                                }
+                            }
                         }
                     }
                 }
-            }
-            if (allPhotos.isEmpty()) {
-                item {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
-                        Text("휴지통이 비어 있어요.", color = Muted, fontSize = 14.sp)
-                    }
-                }
-            }
-        }
 
-        if (selectedUris.isNotEmpty()) {
-            Row(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .padding(horizontal = 2.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color.White).border(1.dp, Color(0xFFE8EAF0), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("${selectedCount}개 선택됨", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f))
-                Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFFEAF1FF))
-                        .clickable { onRestoreSelected(selectedUris.toList()) }
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    LucideIcon("rotate-ccw", Modifier.size(16.dp), color = Color(0xFF3478D4))
-                    Text("복원", color = Color(0xFF3478D4), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(Color(0xFFFFEEEE))
-                        .clickable { onDeleteSelected(selectedUris.toList()) }
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    LucideIcon("shredder", Modifier.size(16.dp), color = Color(0xFFC64B4B))
-                    Text("영구 삭제", color = Color(0xFFC64B4B), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                if (selectionMode) {
+                    TrashSelectionBar(
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 2.dp, vertical = 4.dp),
+                        onClear = onClearSelection,
+                        onRestore = { onRestoreSelected(selectedUris.toList()) },
+                        onDelete = { onDeleteSelected(selectedUris.toList()) }
+                    )
                 }
             }
         }
@@ -2019,16 +2079,100 @@ private fun TrashScreenContent(
 }
 
 @Composable
-private fun TrashFilterTab(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Box(
+private fun TrashSummaryBar(totalCount: Int, totalBytes: Long, onEmptyTrash: () -> Unit) {
+    val enabled = totalCount > 0
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            "총 ${totalCount}장 · ${formatBytes(totalBytes)} · 30일 후 삭제",
+            color = if (enabled) Ink else Muted, fontSize = 12.sp,
+            modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        Row(
+            Modifier.clip(RoundedCornerShape(50))
+                .background(if (enabled) Color(0xFFFFEEEE) else Color(0xFFF1F2F2))
+                .clickable(enabled = enabled, onClick = onEmptyTrash)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            LucideIcon("shredder", Modifier.size(13.dp), color = if (enabled) Color(0xFFC64B4B) else Muted)
+            Text("비우기", color = if (enabled) Color(0xFFC64B4B) else Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun TrashSelectionBar(
+    modifier: Modifier = Modifier,
+    onClear: () -> Unit,
+    onRestore: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Row(
+        modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color.White)
+            .border(1.dp, Color(0xFFE8EAF0), RoundedCornerShape(18.dp))
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        TrashBarButton("x", "해제", Color(0xFFF1F2F2), Ink, Modifier.weight(1f), onClear)
+        TrashBarButton("rotate-ccw", "복원", Color(0xFFEAF1FF), Color(0xFF3478D4), Modifier.weight(1f), onRestore)
+        TrashBarButton("shredder", "영구 삭제", Color(0xFFFFEEEE), Color(0xFFC64B4B), Modifier.weight(1f), onDelete)
+    }
+}
+
+@Composable
+private fun TrashBarButton(
+    icon: String,
+    label: String,
+    background: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier.clip(RoundedCornerShape(50)).background(background).clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        LucideIcon(icon, Modifier.size(15.dp), color = contentColor)
+        Spacer(Modifier.size(4.dp))
+        Text(label, color = contentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun TrashFilterTab(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    icon: String? = null,
+    onClick: () -> Unit
+) {
+    Row(
         modifier.clip(RoundedCornerShape(12.dp))
             .background(if (selected) Color(0xFFEAF0FF) else Color.White)
             .border(if (selected) 1.dp else 0.dp, if (selected) Accent else Color.Transparent, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick).padding(vertical = 11.dp),
-        contentAlignment = Alignment.Center
+            .clickable(onClick = onClick).padding(vertical = 10.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
     ) {
+        if (icon != null) {
+            LucideIcon(icon, Modifier.size(13.dp), color = if (selected) Accent else Muted)
+            Spacer(Modifier.size(3.dp))
+        }
         Text(label, color = if (selected) Accent else Ink, fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
     }
 }
 
@@ -2060,7 +2204,7 @@ private fun TrashAlbumCard(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 LucideIcon(typeIcon, Modifier.size(13.dp), color = Color.White)
-                Text(if (typeIcon == "crop") "편집" else "용량 조절", color = Color.White, fontSize = 10.sp)
+                Text(trashTypeLabel(album.relativePath), color = Color.White, fontSize = 10.sp)
             }
             TrashSelectionCheck(
                 selected = selected,
@@ -2068,13 +2212,12 @@ private fun TrashAlbumCard(
                 onClick = onSelect
             )
         }
-        val albumDate = album.photos.maxOfOrNull { it.date }?.let {
-            java.text.SimpleDateFormat("yyyy.MM.dd", Locale.getDefault()).format(java.util.Date(it))
-        } ?: "날짜 정보 없음"
-        Text(albumDate, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+        Text(album.name, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("${album.photos.size}장 · ${formatBytes(album.sizeBytes)} · ${trashExpiryLabel(album.earliestExpiry)}",
-            color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            "${album.photos.size}장 · ${formatBytes(album.sizeBytes)} · ${trashExpiryLabel(album.earliestExpiry)}",
+            color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -2100,13 +2243,23 @@ private fun TrashPhotoCard(
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             TrashPreviewImage(photo, Modifier.fillMaxSize())
+            // 좌상단에 원본·편집·용량 구분 배지를 표시한다.
+            Row(
+                Modifier.align(Alignment.TopStart).padding(4.dp).clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.5f)).padding(horizontal = 3.dp, vertical = 3.dp)
+            ) {
+                LucideIcon(trashPhotoTypeIcon(photo.relativePath), Modifier.size(12.dp), color = Color.White)
+            }
             TrashSelectionCheck(
                 selected = selected,
                 modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
                 onClick = onSelect
             )
         }
-        Text(formatBytes(photo.sizeBytes), color = Muted, fontSize = 11.sp, maxLines = 1)
+        Text(
+            "${formatBytes(photo.sizeBytes)} · ${trashExpiryLabel(photo.expiresAt)}",
+            color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -2117,14 +2270,18 @@ private fun decodeTrashPreview(context: android.content.Context, uri: Uri, maxDi
 }
 
 @Composable
-private fun TrashPreviewImage(photo: TrashPhotoEntry?, modifier: Modifier = Modifier) {
+private fun TrashPreviewImage(
+    photo: TrashPhotoEntry?,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop
+) {
     val context = LocalContext.current
     var bitmap by remember(photo?.uri) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(photo?.uri) {
         bitmap = photo?.let { withContext(Dispatchers.IO) { decodeTrashPreview(context, it.uri, 420) } }
     }
     Box(modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFFE5E8EC))) {
-        bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = contentScale) }
     }
 }
 
@@ -2150,7 +2307,7 @@ private fun TrashSelectionCheck(
 ) {
     Box(
         modifier.size(24.dp).clip(CircleShape)
-            .background(if (selected) Color(0xFF3478D4) else Color.Transparent)
+            .background(if (selected) Color(0xFF3478D4) else Color.Black.copy(alpha = 0.20f))
             .border(1.5.dp, if (selected) Color.White else Color.White, CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center

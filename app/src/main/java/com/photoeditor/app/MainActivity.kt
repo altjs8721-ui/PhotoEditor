@@ -91,6 +91,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -115,7 +117,7 @@ private val Muted = Color(0xFF777F89)
 private val Accent = Color(0xFF5578E8)
 private val CanvasColor = Color(0xFFF7F8FA)
 
-private data class PhotoEntry(val uri: Uri, val name: String, val date: Long, val relativePath: String = "")
+private data class PhotoEntry(val uri: Uri, val name: String, val date: Long, val relativePath: String = "", val dateTaken: Long = 0L)
 
 private data class GalleryDateFilter(
     val startDate: LocalDate? = null,
@@ -248,13 +250,13 @@ private suspend fun queryDevicePhotos(context: android.content.Context): List<Ph
                 val id = cursor.getLong(idColumn)
                 val name = cursor.getString(nameColumn) ?: "사진"
                 val addedDate = cursor.getLong(dateColumn) * 1000L
-                val date = if (takenColumn >= 0 && !cursor.isNull(takenColumn) && cursor.getLong(takenColumn) > 0L)
-                    cursor.getLong(takenColumn) else addedDate
+                val dateTaken = if (takenColumn >= 0 && !cursor.isNull(takenColumn)) cursor.getLong(takenColumn) else 0L
+                val date = dateTaken.takeIf { it > 0L } ?: addedDate
                 val uri = ContentUris.withAppendedId(collection, id)
                 val relativePath = if (pathColumn >= 0 && !cursor.isNull(pathColumn)) cursor.getString(pathColumn).orEmpty() else ""
                 // 편집 앨범 목록에서도 사용해야 하므로 앱 전용 사진도 조회 결과에 포함한다.
                 // 일반 갤러리 화면에서만 별도로 제외한다.
-                result.add(PhotoEntry(uri, name, date, relativePath))
+                result.add(PhotoEntry(uri, name, date, relativePath, dateTaken))
             }
         }
         result
@@ -383,6 +385,7 @@ private fun PhotoEditorApp() {
     var editorIndex by remember { mutableIntStateOf(0) }
     var activeEditAlbumPath by remember { mutableStateOf<String?>(null) }
     var pendingAlbumName by remember { mutableStateOf("") }
+    var pendingAlbumNameField by remember { mutableStateOf(TextFieldValue("")) }
     var pendingAlbumDateLabel by remember { mutableStateOf("") }
     var pendingAlbumLocationLabel by remember { mutableStateOf("위치 정보 없음") }
     var pendingQueueForAlbum by remember { mutableStateOf<List<PhotoEntry>>(emptyList()) }
@@ -391,7 +394,9 @@ private fun PhotoEditorApp() {
     val selectedAlbumPaths = remember { mutableStateListOf<String>() }
     var showRenameAlbumDialog by remember { mutableStateOf(false) }
     var renameAlbumName by remember { mutableStateOf("") }
+    var renameAlbumNameField by remember { mutableStateOf(TextFieldValue("")) }
     var renameAlbumLocationLabel by remember { mutableStateOf("위치 정보 없음") }
+    var renameAlbumDateLabel by remember { mutableStateOf("") }
     var showDeleteAlbumDialog by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     var exitSaveRequested by remember { mutableStateOf(false) }
@@ -441,16 +446,58 @@ private fun PhotoEditorApp() {
         hasFullGalleryAccess = hasFullGalleryReadAccess(context)
     }
 
-    fun suggestedAlbumName(entries: List<PhotoEntry>): Pair<String, String> {
-        val dates = entries.map { it.date }.filter { it > 0L }.sorted()
-        if (dates.isEmpty()) return "새 편집 앨범" to "촬영 날짜 정보 없음"
-        val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-        val first = formatter.format(Date(dates.first()))
-        val last = formatter.format(Date(dates.last()))
-        val name = if (first == last) first else "$first~${SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date(dates.last()))}"
-        val label = if (first == last) first else "$first ~ $last"
-        return name to label
+    fun toggleAlbumNameToken(value: TextFieldValue, token: String): TextFieldValue {
+        if (token.isBlank()) return value
+        val text = value.text
+        val existingIndex = text.indexOf(token)
+        if (existingIndex >= 0) {
+            val before = text.substring(0, existingIndex).trimEnd()
+            val after = text.substring(existingIndex + token.length).trimStart()
+            val updated = listOf(before, after).filter { it.isNotBlank() }.joinToString(" ")
+            val cursor = if (after.isNotBlank()) before.length + 1 else before.length
+            return TextFieldValue(updated, selection = TextRange(cursor.coerceIn(0, updated.length)))
+        }
+        val start = value.selection.start.coerceIn(0, text.length)
+        val end = value.selection.end.coerceIn(start, text.length)
+        val before = text.substring(0, start)
+        val after = text.substring(end)
+        val prefix = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
+        val suffix = if (after.isNotEmpty() && !after.first().isWhitespace()) " " else ""
+        val inserted = prefix + token + suffix
+        val updated = before + inserted + after
+        return TextFieldValue(updated, selection = TextRange(before.length + inserted.length))
     }
+
+    suspend fun resolveAlbumDateInfo(entries: List<PhotoEntry>): Pair<String, String> =
+        withContext(Dispatchers.IO) {
+            // 우선순위: MediaStore DATE_TAKEN → EXIF 촬영일시.
+            // DATE_ADDED는 파일이 기기에 추가된 날짜이므로 촬영일로 오인하지 않는다.
+            val dates = entries.mapNotNull { entry ->
+                if (entry.dateTaken > 0L) {
+                    entry.dateTaken
+                } else {
+                    runCatching {
+                        context.contentResolver.openInputStream(entry.uri)?.use { input ->
+                            val exif = ExifInterface(input)
+                            val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                                ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
+                                ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+                            if (rawDate.isNullOrBlank()) null
+                            else SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
+                                .parse(rawDate)?.time
+                        }
+                    }.getOrNull()
+                }
+            }.filter { it > 0L }.sorted()
+
+            if (dates.isEmpty()) return@withContext "새 편집 앨범" to "촬영 날짜 정보 없음"
+            val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+            val first = formatter.format(Date(dates.first()))
+            val last = formatter.format(Date(dates.last()))
+            val name = if (first == last) first else "$first~${SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date(dates.last()))}"
+            val label = if (first == last) first else "$first ~ $last"
+            name to label
+        }
 
     suspend fun resolveAlbumLocation(entries: List<PhotoEntry>): String =
         withContext(Dispatchers.IO) {
@@ -489,8 +536,9 @@ private fun PhotoEditorApp() {
     suspend fun showAlbumSetup(queue: List<PhotoEntry>) {
         editorQueue = queue
         editorIndex = 0
-        val (name, dateLabel) = suggestedAlbumName(queue)
+        val (name, dateLabel) = resolveAlbumDateInfo(queue)
         pendingAlbumName = name
+        pendingAlbumNameField = TextFieldValue(name, selection = TextRange(name.length))
         pendingAlbumDateLabel = dateLabel
         pendingAlbumLocationLabel = resolveAlbumLocation(queue)
         showNewAlbumDialog = true
@@ -507,8 +555,9 @@ private fun PhotoEditorApp() {
                 } else {
                     editorQueue = queue
                     editorIndex = 0
-                    val (name, dateLabel) = suggestedAlbumName(queue)
+                    val (name, dateLabel) = resolveAlbumDateInfo(queue)
                     pendingAlbumName = name
+                    pendingAlbumNameField = TextFieldValue(name, selection = TextRange(name.length))
                     pendingAlbumDateLabel = dateLabel
                     pendingAlbumLocationLabel = "위치 권한 없음"
                     showNewAlbumDialog = true
@@ -1035,9 +1084,14 @@ private fun PhotoEditorApp() {
                             val album = editAlbums.firstOrNull { it.relativePath == selectedAlbumPaths.firstOrNull() }
                             if (album != null) {
                                 renameAlbumName = album.name
+                                renameAlbumNameField = TextFieldValue(album.name, selection = TextRange(album.name.length))
                                 renameAlbumLocationLabel = "위치 확인 중..."
+                                renameAlbumDateLabel = "날짜 확인 중..."
                                 showRenameAlbumDialog = true
-                                scope.launch { renameAlbumLocationLabel = resolveAlbumLocation(album.photos) }
+                                scope.launch {
+                                    renameAlbumLocationLabel = resolveAlbumLocation(album.photos)
+                                    renameAlbumDateLabel = resolveAlbumDateInfo(album.photos).second
+                                }
                             }
                         }
                         AlbumManagementButton("trash", "앨범 삭제", selectedAlbumPaths.isNotEmpty(), Modifier.weight(1f)) {
@@ -1505,23 +1559,52 @@ private fun PhotoEditorApp() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     androidx.compose.material3.OutlinedTextField(
-                        value = pendingAlbumName,
-                        onValueChange = { pendingAlbumName = it },
+                        value = pendingAlbumNameField,
+                        onValueChange = {
+                            pendingAlbumNameField = it
+                            pendingAlbumName = it.text
+                        },
                         singleLine = true,
-                        label = { Text("앨범명") }
+                        label = { Text("앨범명") },
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        LucideIcon("calendar-days", Modifier.size(17.dp), color = Muted)
-                        Text(pendingAlbumDateLabel, color = Muted, fontSize = 12.sp)
-                        Spacer(Modifier.weight(1f))
-                        LucideIcon("map-pinned", Modifier.size(17.dp), color = Muted)
-                        Text(pendingAlbumLocationLabel, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val dateIncluded = pendingAlbumDateLabel.isNotBlank() && pendingAlbumName.contains(pendingAlbumDateLabel)
+                        val locationAvailable = pendingAlbumLocationLabel.isNotBlank() &&
+                                pendingAlbumLocationLabel !in setOf("위치 정보 없음", "위치 권한 없음", "위치 확인 중...")
+                        val locationIncluded = locationAvailable && pendingAlbumName.contains(pendingAlbumLocationLabel)
+                        Row(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).clickable(enabled = pendingAlbumDateLabel.isNotBlank()) {
+                                pendingAlbumNameField = toggleAlbumNameToken(pendingAlbumNameField, pendingAlbumDateLabel)
+                                pendingAlbumName = pendingAlbumNameField.text
+                            }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            LucideIcon("calendar-days", Modifier.size(17.dp), color = if (dateIncluded) Accent else Muted)
+                            Text(pendingAlbumDateLabel, color = if (dateIncluded) Accent else Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Row(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).clickable(enabled = locationAvailable) {
+                                pendingAlbumNameField = toggleAlbumNameToken(pendingAlbumNameField, pendingAlbumLocationLabel)
+                                pendingAlbumName = pendingAlbumNameField.text
+                            }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            LucideIcon("map-pinned", Modifier.size(17.dp), color = if (locationIncluded) Accent else Muted)
+                            Text(pendingAlbumLocationLabel, color = if (locationIncluded) Accent else Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val safeName = pendingAlbumName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "")
+                    val safeName = pendingAlbumNameField.text.trim().replace(Regex("[\\\\/:*?\"<>|]"), "")
                     if (safeName.isBlank()) {
                         infoMessage = "앨범명을 입력해 주세요."
                     } else {
@@ -1544,21 +1627,46 @@ private fun PhotoEditorApp() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     androidx.compose.material3.OutlinedTextField(
-                        value = renameAlbumName,
-                        onValueChange = { renameAlbumName = it },
-                        singleLine = true
+                        value = renameAlbumNameField,
+                        onValueChange = {
+                            renameAlbumNameField = it
+                            renameAlbumName = it.text
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    val selectedPath = selectedAlbumPaths.firstOrNull()
-                    val albumPhotosForRename = photos.filter { it.relativePath == selectedPath }
-                    val dateInfo = if (albumPhotosForRename.isNotEmpty()) {
-                        suggestedAlbumName(albumPhotosForRename).second
-                    } else ""
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        LucideIcon("calendar-days", Modifier.size(17.dp), color = Muted)
-                        Text(dateInfo, color = Muted, fontSize = 12.sp)
-                        Spacer(Modifier.weight(1f))
-                        LucideIcon("map-pinned", Modifier.size(17.dp), color = Muted)
-                        Text(renameAlbumLocationLabel, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val dateInfo = renameAlbumDateLabel
+                    val dateIncluded = dateInfo.isNotBlank() && renameAlbumName.contains(dateInfo)
+                    val locationAvailable = renameAlbumLocationLabel.isNotBlank() &&
+                            renameAlbumLocationLabel !in setOf("위치 정보 없음", "위치 권한 없음", "위치 확인 중...")
+                    val locationIncluded = locationAvailable && renameAlbumName.contains(renameAlbumLocationLabel)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).clickable(enabled = dateInfo.isNotBlank()) {
+                                renameAlbumNameField = toggleAlbumNameToken(renameAlbumNameField, dateInfo)
+                                renameAlbumName = renameAlbumNameField.text
+                            }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            LucideIcon("calendar-days", Modifier.size(17.dp), color = if (dateIncluded) Accent else Muted)
+                            Text(dateInfo, color = if (dateIncluded) Accent else Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Row(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).clickable(enabled = locationAvailable) {
+                                renameAlbumNameField = toggleAlbumNameToken(renameAlbumNameField, renameAlbumLocationLabel)
+                                renameAlbumName = renameAlbumNameField.text
+                            }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            LucideIcon("map-pinned", Modifier.size(17.dp), color = if (locationIncluded) Accent else Muted)
+                            Text(renameAlbumLocationLabel, color = if (locationIncluded) Accent else Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             },
@@ -1568,7 +1676,7 @@ private fun PhotoEditorApp() {
                     val albumPhotosForRename = photos.filter { it.relativePath == selectedPath }
                     if (selectedPath != null && albumPhotosForRename.isNotEmpty()) {
                         val albumName = selectedPath.trimEnd('/').substringAfterLast('/')
-                        renameAlbum(PhotoAlbum(albumName, selectedPath, albumPhotosForRename), renameAlbumName)
+                        renameAlbum(PhotoAlbum(albumName, selectedPath, albumPhotosForRename), renameAlbumNameField.text)
                     }
                     showRenameAlbumDialog = false
                 }) { Text("변경") }

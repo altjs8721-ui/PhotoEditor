@@ -223,6 +223,8 @@ private suspend fun queryDevicePhotos(context: android.content.Context): List<Ph
                     cursor.getLong(takenColumn) else addedDate
                 val uri = ContentUris.withAppendedId(collection, id)
                 val relativePath = if (pathColumn >= 0 && !cursor.isNull(pathColumn)) cursor.getString(pathColumn).orEmpty() else ""
+                // 앱에서 생성한 일반 편집본 앨범은 원본 갤러리 목록에서 제외한다.
+                if (isPhotoEditorAlbumPath(relativePath)) continue
                 result.add(PhotoEntry(uri, name, date, relativePath))
             }
         }
@@ -424,12 +426,14 @@ private fun PhotoEditorApp() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext "위치 정보 없음"
             val resolver = context.contentResolver
             for (entry in entries) {
-                val coordinate = runCatching {
+                val coordinate: FloatArray = runCatching {
                     val originalUri = MediaStore.setRequireOriginal(entry.uri)
                     resolver.openInputStream(originalUri)?.use { input ->
                         val exif = ExifInterface(input)
-                        val values = exif.latLong
-                        if (values != null && values.size >= 2) values else null
+                        // AndroidX ExifInterface exposes GPS coordinates through
+                        // getLatLong(FloatArray), not a zero-argument latLong property.
+                        val latLong = FloatArray(2)
+                        if (exif.getLatLong(latLong)) latLong else null
                     }
                 }.getOrNull() ?: continue
 
@@ -437,7 +441,7 @@ private fun PhotoEditorApp() {
                     if (!Geocoder.isPresent()) return@runCatching null
                     @Suppress("DEPRECATION")
                     Geocoder(context, Locale.getDefault())
-                        .getFromLocation(coordinate[0], coordinate[1], 1)
+                        .getFromLocation(coordinate[0].toDouble(), coordinate[1].toDouble(), 1)
                         ?.firstOrNull()
                         ?.let { place ->
                             place.locality
@@ -1213,10 +1217,12 @@ private fun PhotoEditorApp() {
 
                                         fun photoIndexAt(position: Offset): Int? {
                                             return gridState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
-                                                position.x >= item.offset.x &&
-                                                        position.x < item.offset.x + item.size.width &&
-                                                        position.y >= item.offset.y &&
-                                                        position.y < item.offset.y + item.size.height
+                                                val left = item.offset.x.toFloat()
+                                                val top = item.offset.y.toFloat()
+                                                val right = left + item.size.width.toFloat()
+                                                val bottom = top + item.size.height.toFloat()
+                                                position.x >= left && position.x < right &&
+                                                        position.y >= top && position.y < bottom
                                             }?.index
                                         }
 

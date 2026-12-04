@@ -1106,4 +1106,144 @@ UI/UX 사양은 이번 갱신으로 변경하지 않는다.
 
 
 
+BASICREADME.TXT 추가 기록
+기록일: 2026-12-04
+항목: EXIF 위치 정보 조회 및 갤러리 드래그 선택 좌표식 수정
 
+1. 이번 코드 수정 내용
+- 앨범 위치 정보 조회에서 AndroidX ExifInterface의 GPS 좌표 조회 방식을 수정했다.
+- 기존의 exif.latLong 형태 대신 FloatArray(2)를 생성하고
+  exif.getLatLong(latLong)의 Boolean 반환값으로 좌표 유효성을 확인하도록 변경했다.
+- 좌표 배열의 타입을 FloatArray로 명시해 좌표 인덱스 접근의 타입 추론 오류를 방지했다.
+- 갤러리 롱프레스 드래그 선택의 화면 좌표 판정에서 Int 좌표와 Float 좌표를
+  명시적으로 Float로 변환해 비교하도록 변경했다.
+- 위 수정은 EXIF 위치 정보 조회와 드래그 선택 좌표 판정에 한정하며,
+  기존 화면 구성, 사진 선택 순서, 편집·저장·휴지통 흐름은 변경하지 않았다.
+
+2. Gradle 의존성 확인
+- app/build.gradle.kts에 다음 의존성이 이미 선언되어 있음을 확인했다.
+  implementation("androidx.exifinterface:exifinterface:1.4.2")
+- 따라서 이번 수정에서는 의존성을 중복 추가하지 않았다.
+- Android Studio에서 Gradle Sync를 수행해 해당 의존성이 실제 앱 모듈에 반영되어야 한다.
+
+3. 검증 상태
+- 전달받은 MainActivity.kt와 app/build.gradle.kts를 기준으로 코드 수정했다.
+- 이 작업 환경에는 해당 Android 프로젝트 전체와 Android SDK/Gradle 실행 환경이 없어
+  assembleDebug 빌드 및 실제 기기 동작은 검증하지 못했다.
+- 따라서 빌드 성공으로 간주하지 않는다.
+- Android Studio에서 Gradle Sync 후 Rebuild Project를 실행하고,
+  남는 오류가 있으면 오류 메시지와 해당 줄 번호를 기준으로 추가 수정한다.
+
+4. 적용 방법
+- MainActivity_fixed.kt의 내용을 프로젝트의
+  app/src/main/java/com/photoeditor/app/MainActivity.kt에 반영한다.
+- app/build.gradle.kts의 ExifInterface 의존성이 이미 있으므로 중복 추가하지 않는다.
+- Android Studio 상단의 Sync Project with Gradle Files를 실행한 뒤
+  Build > Rebuild Project를 실행한다.
+
+
+============================================================
+[2026-12-04 2차 컴파일 오류 수정 - Geocoder 좌표 자료형]
+============================================================
+
+1. 사용자 빌드 결과
+- 사용자가 Android Studio에서 `:app:assembleDebug`를 실행했다.
+- Gradle 작업은 `:app:compileDebugKotlin` 단계까지 진행되었다.
+- 빌드는 MainActivity.kt 442행의 Kotlin 컴파일 오류 2건으로 실패했다.
+- 오류 내용:
+  - Argument type mismatch: actual type is 'Float', but 'Double' was expected.
+  - 두 오류 모두 `Geocoder.getFromLocation()` 호출의 위도·경도 인자에서 발생했다.
+- 로그상 이번 빌드의 실패 지점은 Kotlin 컴파일이며, Gradle 의존성 다운로드나 Manifest 처리 오류는 보고되지 않았다.
+
+2. 원인 및 수정 사항
+- EXIF GPS 좌표는 `FloatArray`를 통해 읽으므로 각 좌표 값은 Float이다.
+- `Geocoder.getFromLocation()`은 위도와 경도를 Double 타입으로 요구한다.
+- 따라서 호출 인자를 다음과 같이 명시적으로 변환했다.
+  - 기존: `getFromLocation(coordinate[0], coordinate[1], 1)`
+  - 수정: `getFromLocation(coordinate[0].toDouble(), coordinate[1].toDouble(), 1)`
+- 수정 범위는 Geocoder 주소 변환 호출의 좌표 자료형 변환 한 곳이다.
+- EXIF GPS 좌표 조회 방식, 앨범명 추천·표시 흐름, 기존 화면 구성 및 사진 편집·저장·삭제·휴지통 기능은 변경하지 않았다.
+- 수정 파일은 `MainActivity_fixed_v2.kt`로 제공했다.
+
+3. 검증 상태
+- 1차 수정본을 적용한 Android Studio 빌드에서는 위 2건의 Float/Double 자료형 오류가 확인되었다.
+- 해당 오류를 수정한 v2 파일을 제공했으나, v2 적용 후의 재빌드 결과는 아직 확인되지 않았다.
+- 따라서 현재 상태는 컴파일 오류 수정본 제공 완료, 최종 빌드 성공 미확인이다.
+- 실제 기기에서 EXIF GPS가 있는 사진의 위치 변환 및 GPS가 없거나 Geocoder 변환에 실패한 경우의 앨범명 생성도 별도로 확인해야 한다.
+
+4. 다음 확인 절차
+- `MainActivity_fixed_v2.kt`를 프로젝트의
+  `app/src/main/java/com/photoeditor/app/MainActivity.kt`에 적용한다.
+- Android Studio에서 `Build > Rebuild Project`를 실행한다.
+- 빌드가 실패하면 새 오류 로그와 줄 번호를 기준으로 추가 수정한다.
+- 빌드가 성공하면 GPS가 포함된 사진, GPS가 없는 사진, 위치 변환 실패 상황에서 앨범 생성이 정상 동작하는지 확인한다.
+
+5. 문서 상태 갱신
+- 앞선 EXIF/드래그 선택 수정 기록은 유지한다.
+- 이번 항목은 그 후속 컴파일 오류와 추가 수정 사항을 기록한다.
+- v2 재빌드 결과가 확인되기 전까지 빌드 성공으로 표시하지 않는다.
+
+
+============================================================
+[2026-12-04 v2 재빌드 결과 - BUILD SUCCESSFUL]
+============================================================
+
+1. 사용자 Android Studio 빌드 결과
+- 프로젝트: C:\\Users\\altjs\\Desktop\\PhotoEditor
+- 실행 작업: `:app:assembleDebug`
+- 결과: `BUILD SUCCESSFUL`
+- 총 실행 시간: 약 2분
+- Kotlin 컴파일, Java 컴파일 단계, APK 패키징 및 assembleDebug 작업이 완료되었다.
+- 이전에 보고된 Geocoder 위도·경도 Float/Double 인자 타입 오류는 이번 빌드 로그에서 재발하지 않았다.
+
+2. 남아 있는 경고 및 IDE 검사 항목
+- `ExifInterface.getLatLong(FloatArray)`가 Deprecated in Java 경고를 표시한다.
+- 이 항목은 이번 빌드를 실패시키지 않은 경고이며, 현재 빌드에서는 Kotlin 컴파일이 정상 완료되었다.
+- 로그 아래쪽의 `Unresolved reference 'exifinterface'`, `Unresolved reference 'ExifInterface'` 문구는 빌드 실패가 아닌 별도 IDE 검사/오류 목록으로 함께 전달되었다.
+- `:app:assembleDebug`가 성공했으므로 적어도 이번 빌드에 사용된 소스 및 Gradle 구성에서는 ExifInterface 참조가 컴파일을 통과했다.
+- IDE에 해당 참조가 계속 빨간색으로 표시된다면 Gradle Sync 후 해당 파일의 실제 import와 현재 선택된 Build Variant를 확인한다. 빌드 성공만으로 IDE 표시 문제의 원인까지 확정하지 않는다.
+- 나머지 Unused import, 미사용 함수/변수, KTX 권장, deprecated WEBP, redundant qualifier 및 기타 Lint/검사 항목은 이번 빌드 실패 원인이 아니다.
+
+3. 검증 상태 갱신
+- `MainActivity_fixed_v2.kt` 적용 후 `:app:assembleDebug` 빌드 성공을 사용자 로그로 확인했다.
+- 따라서 v2의 Android Kotlin 컴파일 및 Debug APK 패키징은 성공으로 기록한다.
+- 실제 기기에서 앨범명 추천, EXIF GPS 위치 변환, 사진 편집·저장·삭제·휴지통 및 기존 UI 동작은 아직 별도 실기기 확인이 필요하다.
+- `getLatLong()` deprecated 경고는 기능 및 빌드에 영향을 주지 않는 한 별도 변경을 서두르지 않고, 향후 EXIF API 정리 시 검토한다.
+
+4. 다음 확인 사항
+- 생성된 Debug APK를 기기에 설치해 앱 실행 여부를 확인한다.
+- EXIF GPS가 있는 사진에서 날짜/위치 기반 앨범명 추천이 정상 표시되는지 확인한다.
+- GPS가 없는 사진 또는 위치 변환에 실패한 사진에서도 날짜 기반 앨범 생성이 정상 진행되는지 확인한다.
+- 갤러리 드래그 선택, 편집 저장, 앨범 이름 변경 및 시스템 휴지통 기능의 기존 동작이 유지되는지 확인한다.
+
+
+============================================================
+[2026-12-04 갤러리 사진 보기에서 일반 편집본 제외]
+============================================================
+
+1. 실기기 테스트에서 확인된 현상
+- 사용자가 편집 저장한 사진이 앱의 '갤러리 사진 보기' 목록에도 다시 표시되는 현상을 확인했다.
+- 일반 편집본은 앱 내부의 편집 앨범에서 관리되어야 하며, 원본 갤러리 목록에 원본과 함께 중복 노출되지 않도록 처리한다.
+
+2. 코드 원인
+- `queryDevicePhotos()`가 MediaStore의 전체 이미지 항목을 조회한 뒤 경로 구분 없이 모두 갤러리 목록에 추가하고 있었다.
+- `isPhotoEditorAlbumPath(relativePath)` 경로 판별 함수는 이미 존재했지만 실제 조회 과정에서 호출되지 않아 사용되지 않는 상태였다.
+- 일반 편집본은 `Pictures/PhotoEditor/날짜별 앨범/` 경로에 저장되므로 전체 MediaStore 조회에 포함되고 있었다.
+
+3. 수정 사항
+- `queryDevicePhotos()`에서 각 사진의 `RELATIVE_PATH`를 읽은 직후 `isPhotoEditorAlbumPath(relativePath)`를 검사한다.
+- 해당 함수가 일반 편집본 앨범 경로로 판단하면 원본 갤러리 목록에 추가하지 않고 다음 항목으로 넘어간다.
+- 기존 `isPhotoEditorAlbumPath()`의 판별 기준을 그대로 사용한다. 따라서 일반 편집본 날짜별 앨범은 제외하고, 함수에서 제외 대상으로 지정하지 않은 경로의 노출 정책은 변경하지 않는다.
+- 편집본 파일 자체를 삭제하거나 이동하지 않는다.
+- 편집 앨범 목록, 편집본 저장 위치, 원본 사진, EXIF 정보 처리 및 갤러리의 날짜별 그룹화는 변경하지 않는다.
+
+4. 적용 파일 및 검증
+- 수정 파일: `MainActivity_fixed_v3.kt`
+- 변경 범위: `queryDevicePhotos()` 내 필터 조건 1곳.
+- 이 수정본은 코드 반영본이며 Android Studio 재빌드 및 실기기 확인은 아직 완료되지 않았다.
+- 적용 후 확인 항목:
+  1) 원본 사진은 갤러리 사진 보기에 계속 표시되는가?
+  2) 방금 저장한 일반 편집본은 갤러리 사진 보기에서 사라지는가?
+  3) 편집 앨범에서는 해당 편집본을 계속 확인할 수 있는가?
+  4) 업로드 준비함의 사진 및 용량 조절 결과가 기존 정책대로 표시되는가?
+  5) 앱을 새로고침하거나 재실행해도 중복 노출이 발생하지 않는가?

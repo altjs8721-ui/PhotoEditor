@@ -252,8 +252,8 @@ private suspend fun queryDevicePhotos(context: android.content.Context): List<Ph
                     cursor.getLong(takenColumn) else addedDate
                 val uri = ContentUris.withAppendedId(collection, id)
                 val relativePath = if (pathColumn >= 0 && !cursor.isNull(pathColumn)) cursor.getString(pathColumn).orEmpty() else ""
-                // 앱에서 생성한 일반 편집본 앨범은 원본 갤러리 목록에서 제외한다.
-                if (isPhotoEditorAlbumPath(relativePath)) continue
+                // 편집 앨범 목록에서도 사용해야 하므로 앱 전용 사진도 조회 결과에 포함한다.
+                // 일반 갤러리 화면에서만 별도로 제외한다.
                 result.add(PhotoEntry(uri, name, date, relativePath))
             }
         }
@@ -966,7 +966,10 @@ private fun PhotoEditorApp() {
         }
     } else {
         val currentDevicePhotos = photos.toList()
-        val galleryPhotos = currentDevicePhotos.filterNot { isHiddenPhotoFolder(it.relativePath, hiddenFolders) }
+        // 앱 전용 편집본/업로드본은 데이터 소스에는 유지하되 일반 갤러리 그리드에서는 제외한다.
+        val galleryPhotos = currentDevicePhotos.filterNot {
+            isPhotoEditorAlbumPath(it.relativePath) || isHiddenPhotoFolder(it.relativePath, hiddenFolders)
+        }
         val visibleGalleryPhotos = galleryPhotos.filter { photo -> galleryDateFilter?.matches(photo.date) ?: true }
         val latestGalleryPhotos = rememberUpdatedState(visibleGalleryPhotos)
         LaunchedEffect(galleryDateFilter) {
@@ -3261,6 +3264,12 @@ private suspend fun saveEditedCopy(
                 if (edited !== original && !edited.isRecycled) edited.recycle()
             }
         } ?: error("저장 파일을 열지 못했습니다.")
+        // Re-apply source metadata after encoding. The encoded bitmap already has
+        // its pixels in the correct orientation, so the source Orientation tag
+        // must not be copied (doing so would rotate the result a second time).
+        if (state.changed) {
+            copyExifMetadata(resolver, photo.uri, output)
+        }
         val complete = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
         resolver.update(output, complete, null, null)
     } catch (e: Exception) {
@@ -3268,6 +3277,111 @@ private suspend fun saveEditedCopy(
         throw e
     }
     SavedEdit(output, destinationPath)
+}
+
+
+/**
+ * Copies capture metadata from the source image to the newly encoded edit.
+ *
+ * Orientation and pixel-dimension tags are intentionally excluded:
+ * applyTransforms() writes the transformed pixels in their final orientation,
+ * and the output dimensions must describe the newly encoded image.
+ * MakerNote is also excluded because it may contain offsets tied to the
+ * original file layout.
+ */
+private fun copyExifMetadata(
+    resolver: android.content.ContentResolver,
+    sourceUri: Uri,
+    destinationUri: Uri
+) {
+    val metadataTags = listOf(
+        // Capture date/time
+        ExifInterface.TAG_DATETIME,
+        ExifInterface.TAG_DATETIME_ORIGINAL,
+        ExifInterface.TAG_DATETIME_DIGITIZED,
+        ExifInterface.TAG_OFFSET_TIME,
+        ExifInterface.TAG_OFFSET_TIME_ORIGINAL,
+        ExifInterface.TAG_OFFSET_TIME_DIGITIZED,
+        ExifInterface.TAG_SUBSEC_TIME,
+        ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
+        ExifInterface.TAG_SUBSEC_TIME_DIGITIZED,
+
+        // Device and lens
+        ExifInterface.TAG_MAKE,
+        ExifInterface.TAG_MODEL,
+        ExifInterface.TAG_SOFTWARE,
+        ExifInterface.TAG_ARTIST,
+        ExifInterface.TAG_COPYRIGHT,
+        ExifInterface.TAG_LENS_MAKE,
+        ExifInterface.TAG_LENS_MODEL,
+        ExifInterface.TAG_LENS_SERIAL_NUMBER,
+        ExifInterface.TAG_BODY_SERIAL_NUMBER,
+
+        // Exposure and photographic settings
+        ExifInterface.TAG_EXPOSURE_TIME,
+        ExifInterface.TAG_F_NUMBER,
+        ExifInterface.TAG_EXPOSURE_PROGRAM,
+        ExifInterface.TAG_ISO_SPEED_RATINGS,
+        ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+        ExifInterface.TAG_SHUTTER_SPEED_VALUE,
+        ExifInterface.TAG_APERTURE_VALUE,
+        ExifInterface.TAG_BRIGHTNESS_VALUE,
+        ExifInterface.TAG_EXPOSURE_BIAS_VALUE,
+        ExifInterface.TAG_MAX_APERTURE_VALUE,
+        ExifInterface.TAG_METERING_MODE,
+        ExifInterface.TAG_FLASH,
+        ExifInterface.TAG_FOCAL_LENGTH,
+        ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM,
+        ExifInterface.TAG_WHITE_BALANCE,
+        ExifInterface.TAG_SCENE_CAPTURE_TYPE,
+        ExifInterface.TAG_EXPOSURE_MODE,
+        ExifInterface.TAG_CONTRAST,
+        ExifInterface.TAG_SATURATION,
+        ExifInterface.TAG_SHARPNESS,
+
+        // GPS location and timestamp
+        ExifInterface.TAG_GPS_LATITUDE,
+        ExifInterface.TAG_GPS_LATITUDE_REF,
+        ExifInterface.TAG_GPS_LONGITUDE,
+        ExifInterface.TAG_GPS_LONGITUDE_REF,
+        ExifInterface.TAG_GPS_ALTITUDE,
+        ExifInterface.TAG_GPS_ALTITUDE_REF,
+        ExifInterface.TAG_GPS_TIMESTAMP,
+        ExifInterface.TAG_GPS_DATESTAMP,
+        ExifInterface.TAG_GPS_PROCESSING_METHOD,
+        ExifInterface.TAG_GPS_AREA_INFORMATION,
+        ExifInterface.TAG_GPS_IMG_DIRECTION,
+        ExifInterface.TAG_GPS_IMG_DIRECTION_REF,
+        ExifInterface.TAG_GPS_SPEED,
+        ExifInterface.TAG_GPS_SPEED_REF,
+        ExifInterface.TAG_GPS_DEST_BEARING,
+        ExifInterface.TAG_GPS_DEST_BEARING_REF,
+        ExifInterface.TAG_GPS_MAP_DATUM,
+
+        // Descriptive metadata
+        ExifInterface.TAG_IMAGE_DESCRIPTION,
+        ExifInterface.TAG_USER_COMMENT
+    )
+
+    val sourceExif = resolver.openInputStream(sourceUri)?.use { input ->
+        ExifInterface(input)
+    } ?: return
+
+    val attributes = metadataTags.mapNotNull { tag ->
+        sourceExif.getAttribute(tag)?.let { value -> tag to value }
+    }
+    if (attributes.isEmpty()) return
+
+    val outputDescriptor = resolver.openFileDescriptor(destinationUri, "rw")
+        ?: error("편집본 EXIF 정보를 기록할 수 없습니다.")
+
+    outputDescriptor.use { descriptor ->
+        val destinationExif = ExifInterface(descriptor.fileDescriptor)
+        attributes.forEach { (tag, value) ->
+            destinationExif.setAttribute(tag, value)
+        }
+        destinationExif.saveAttributes()
+    }
 }
 
 private fun queryPhotoMetadata(context: android.content.Context, uri: Uri): Pair<String, Long> {

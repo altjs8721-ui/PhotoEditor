@@ -1731,3 +1731,43 @@ README.TXT에 다시 반영한다.
 구현 검증 상태
 - 클릭 이벤트 및 입력 커서 보존 로직을 MainActivity.kt에 추가했다.
 - Android Studio 빌드와 실제 기기에서 날짜/위치 추가·제거 동작은 별도 확인이 필요하다.
+
+
+[2026-12-05 앨범명 날짜·위치 항목 터치 영역 및 상태 반영 보완]
+- 앨범명 설정 및 기존 앨범명 변경 팝업의 날짜/위치 항목 행에
+  `fillMaxWidth()`를 적용해 아이콘과 텍스트를 포함한 행 전체가
+  명확한 터치 영역을 갖도록 보완했다.
+- 날짜/위치 항목을 누르면 토글 결과를 지역 변수로 먼저 계산한 뒤
+  TextFieldValue와 문자열 상태에 각각 동일하게 반영하도록 변경했다.
+- 날짜/위치 문자열이 이미 앨범명에 있으면 제거하고, 없으면 현재
+  커서 위치에 한 번 추가하는 기존 토글 정책은 유지한다.
+- 날짜 및 위치 항목의 표시, 기본 날짜 추천, 위치 권한 처리, 저장 경로,
+  앨범 생성 방식과 사진 파일 처리에는 변경을 가하지 않는다.
+- 확인 사항:
+  1. 앨범명 설정에서 날짜 행/아이콘을 누르면 기본 날짜 문자열이 제거되고,
+     다시 누르면 현재 커서 위치에 추가되는지 확인한다.
+  2. 위치 행/아이콘도 동일하게 추가/제거되는지 확인한다.
+  3. 앨범명 변경 화면에서도 날짜/위치 항목이 동일하게 동작하는지 확인한다.
+  4. 아이콘뿐 아니라 행의 텍스트 영역을 눌러도 동작하는지 확인한다.
+  5. Android Studio에서 빌드 후 실제 기기에서 터치 동작을 확인한다.
+
+
+[2026-12-05 EXIF Kotlin 타입 추론 명시 보완]
+- EXIF 메타데이터 태그 목록을 `List<String>`으로 명시한다.
+- 원본 EXIF에서 읽은 속성 목록을 `List<Pair<String, String>>`으로 명시한다.
+- 각 태그의 값은 `String?`으로 받아 null이 아닌 경우에만 Pair로 구성한다.
+- 저장 시 Pair를 명시적으로 읽어 `setAttribute(String, String)`에 전달한다.
+- 목적은 IDE/Kotlin 타입 추론에서 태그 타입이 Any 또는 미확정 타입으로
+  넓어지는 문제를 방지하는 것이다.
+- EXIF 라이브러리 의존성은 app/build.gradle.kts의
+  `androidx.exifinterface:exifinterface:1.4.2` 기존 선언을 유지한다.
+- settings.gradle.kts의 Google Maven 및 Maven Central 저장소 설정은
+  변경하지 않는다.
+- Android Studio의 빨간 표시가 남아 있으면 Gradle 빌드 결과와 별도로
+  IDE 인덱스/프로젝트 모델을 재동기화하고, 아래 순서로 확인한다:
+  1. Sync Project with Gradle Files
+  2. Build > Clean Project
+  3. Build > Rebuild Project
+  4. 문제가 계속되면 File > Invalidate Caches / Restart
+- 본 변경은 EXIF 속성 목록의 타입 선언만 명확히 하며,
+  사진 편집, 앨범 생성, 저장 경로 및 원본 보호 동작은 변경하지 않는다.

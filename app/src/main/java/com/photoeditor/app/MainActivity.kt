@@ -952,6 +952,7 @@ private fun PhotoEditorApp() {
     val inEditor = editorQueue.isNotEmpty() && editorIndex in editorQueue.indices
     BackHandler(enabled = inEditor) { showExitDialog = true }
     BackHandler(enabled = !inEditor && screen != "home") {
+        if (screen == "trash" && selectedTrashUris.isNotEmpty()) { selectedTrashUris.clear(); return@BackHandler }
         screen = when (screen) {
             "hiddenFolders" -> "settings"
             "settings" -> "home"
@@ -1499,6 +1500,7 @@ private fun PhotoEditorApp() {
                             }
                             else -> {
                                 TrashScreenContent(
+                                    onBack = { if (selectedTrashUris.isNotEmpty()) selectedTrashUris.clear() else screen = "home" },
                                     allPhotos = trashedPhotos.toList(),
                                     albums = trashAlbums,
                                     loosePhotos = trashLoosePhotos,
@@ -1729,35 +1731,25 @@ private fun PhotoEditorApp() {
     }
 
     if (showTrashPhotoDialog) {
-        val photo = selectedTrashPhoto
-        if (photo != null) {
-            AlertDialog(
+        selectedTrashPhoto?.let { photo ->
+            androidx.compose.ui.window.Dialog(
                 onDismissRequest = { showTrashPhotoDialog = false; selectedTrashPhoto = null },
-                title = { Text(photo.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text(photo.relativePath.ifBlank { "저장 위치 정보 없음" }, color = Muted, fontSize = 12.sp)
-                        Text("${formatBytes(photo.sizeBytes)} · ${trashExpiryLabel(photo.expiresAt)}", color = Muted, fontSize = 12.sp)
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showTrashPhotoDialog = false
-                        selectedTrashPhoto = null
-                        requestRestore(listOf(photo.uri))
-                    }) { Text("복원") }
-                },
-                dismissButton = {
-                    Row {
-                        TextButton(onClick = {
-                            showTrashPhotoDialog = false
-                            selectedTrashPhoto = null
-                            requestPermanentDelete(listOf(photo.uri), "사진")
-                        }) { Text("영구 삭제", color = Color(0xFFC65C5C)) }
-                        TextButton(onClick = { showTrashPhotoDialog = false; selectedTrashPhoto = null }) { Text("닫기") }
-                    }
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                var bitmap by remember(photo.uri) { mutableStateOf<Bitmap?>(null) }
+                var loaded by remember(photo.uri) { mutableStateOf(false) }
+                LaunchedEffect(photo.uri) {
+                    bitmap = withContext(Dispatchers.IO) { decodeTrashPreview(context, photo.uri, 2048) }
+                    loaded = true
                 }
-            )
+                Box(Modifier.fillMaxSize().background(Color.Black)) {
+                    bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+                    if (bitmap == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (!loaded) CircularProgressIndicator(color = Color.White) else Text("사진을 불러올 수 없어요.", color = Color.White)
+                    }
+                    Text("‹", color = Color.White, fontSize = 32.sp, modifier = Modifier.align(Alignment.TopStart).clickable { showTrashPhotoDialog = false; selectedTrashPhoto = null }.padding(16.dp))
+                }
+            }
         }
     }
 
@@ -1796,6 +1788,7 @@ private fun PhotoEditorApp() {
 
 @Composable
 private fun TrashScreenContent(
+    onBack: () -> Unit,
     allPhotos: List<TrashPhotoEntry>,
     albums: List<TrashAlbum>,
     loosePhotos: List<TrashPhotoEntry>,
@@ -1823,8 +1816,9 @@ private fun TrashScreenContent(
         else -> visibleAlbums.flatMap { it.photos }.map { it.uri } + visiblePhotos.map { it.uri }
     }.distinct()
     val allDisplayedSelected = displayedUris.isNotEmpty() && displayedUris.all { it in selectedUris }
-    val selectionMode = selectedUris.isNotEmpty()
-    val selectedCount = selectedUris.size
+    var manualSelection by remember(selectedTab, subFilter) { mutableStateOf(false) }
+    val selectionMode = selectedUris.isNotEmpty() || manualSelection
+    val selectedCount = visibleAlbums.count { a -> selectedTab != "photos" && a.photos.all { it.uri in selectedUris } } + visiblePhotos.count { selectedTab != "albums" && it.uri in selectedUris }
 
     fun toggleUris(uris: List<Uri>) {
         val next = selectedUris.toMutableSet()
@@ -1844,6 +1838,7 @@ private fun TrashScreenContent(
                     Modifier.fillMaxWidth().height(44.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Box(Modifier.size(40.dp).clickable(onClick = onBack), contentAlignment = Alignment.Center) { Text("‹", color = Ink, fontSize = 32.sp) }
                     Text(
                         if (selectionMode) "${selectedCount}개 선택됨" else "휴지통",
                         color = Ink, fontSize = 21.sp, fontWeight = FontWeight.Bold,
@@ -1952,7 +1947,7 @@ private fun TrashScreenContent(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.clickable {
-                                    onSelectionChange(selectedUris + visiblePhotos.map { it.uri })
+                                    manualSelection = true
                                 }.padding(start = 8.dp)
                             )
                         }
@@ -1986,7 +1981,7 @@ private fun TrashScreenContent(
             }
         }
 
-        if (selectionMode) {
+        if (selectedUris.isNotEmpty()) {
             Row(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .padding(horizontal = 2.dp, vertical = 4.dp)
@@ -2055,8 +2050,7 @@ private fun TrashAlbumCard(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box {
-            BentoAlbumCover(album.photos.map { it.asPhotoEntry() },
-                Modifier.fillMaxWidth().height(if (wide) 150.dp else 112.dp))
+            TrashBentoCover(album.photos, Modifier.fillMaxWidth().height(if (wide) 150.dp else 112.dp))
             val typeIcon = trashPhotoTypeIcon(album.relativePath)
             Row(
                 Modifier.align(Alignment.TopStart).padding(8.dp).clip(RoundedCornerShape(7.dp))
@@ -2105,7 +2099,7 @@ private fun TrashPhotoCard(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-            AlbumCoverImage(photo.asPhotoEntry(), Modifier.fillMaxSize())
+            TrashPreviewImage(photo, Modifier.fillMaxSize())
             TrashSelectionCheck(
                 selected = selected,
                 modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
@@ -2113,6 +2107,38 @@ private fun TrashPhotoCard(
             )
         }
         Text(formatBytes(photo.sizeBytes), color = Muted, fontSize = 11.sp, maxLines = 1)
+    }
+}
+
+private fun decodeTrashPreview(context: android.content.Context, uri: Uri, maxDimension: Int): Bitmap? {
+    return decodeBitmap(context, uri, maxDimension) ?: runCatching {
+        context.contentResolver.loadThumbnail(uri, android.util.Size(maxDimension, maxDimension), null)
+    }.getOrNull()
+}
+
+@Composable
+private fun TrashPreviewImage(photo: TrashPhotoEntry?, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    var bitmap by remember(photo?.uri) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(photo?.uri) {
+        bitmap = photo?.let { withContext(Dispatchers.IO) { decodeTrashPreview(context, it.uri, 420) } }
+    }
+    Box(modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFFE5E8EC))) {
+        bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+    }
+}
+
+@Composable
+private fun TrashBentoCover(photos: List<TrashPhotoEntry>, modifier: Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (photos.size <= 1) TrashPreviewImage(photos.firstOrNull(), Modifier.fillMaxSize())
+        else {
+            TrashPreviewImage(photos[0], Modifier.weight(1.6f).fillMaxHeight())
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TrashPreviewImage(photos[1], Modifier.weight(1f).fillMaxWidth())
+                if (photos.size > 2) TrashPreviewImage(photos[2], Modifier.weight(1f).fillMaxWidth())
+            }
+        }
     }
 }
 
@@ -2124,7 +2150,7 @@ private fun TrashSelectionCheck(
 ) {
     Box(
         modifier.size(24.dp).clip(CircleShape)
-            .background(if (selected) Color(0xFF3478D4) else Color.Black.copy(alpha = 0.18f))
+            .background(if (selected) Color(0xFF3478D4) else Color.Transparent)
             .border(1.5.dp, if (selected) Color.White else Color.White, CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -2977,8 +3003,12 @@ private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color
             drawPath(path, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round))
         }
         when (name) {
-            "settings", "eye-closed", "folder", "calendar-days", "map-pinned", "pencil-line", "scaling", "camera" -> {
+            "check", "check-check", "rotate-ccw", "shredder", "settings", "eye-closed", "folder", "calendar-days", "map-pinned", "pencil-line", "scaling", "camera" -> {
                 val svgPaths = when (name) {
+                    "check" -> listOf("m20 6-11 11-5-5")
+                    "check-check" -> listOf("m18 6-7 7-3-3", "m22 10-7 7-2-2", "m2 13 4 4 2-2")
+                    "rotate-ccw" -> listOf("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8", "M3 3v5h5")
+                    "shredder" -> listOf("M4 13V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v5", "M14 2v5a1 1 0 0 0 1 1h5", "M10 22v-5", "M14 19v-2", "M18 20v-3", "M2 13h20", "M6 20v-3")
                     "settings" -> listOf("M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915")
                     "eye-closed" -> listOf("m15 18-.722-3.25", "M2 8a10.645 10.645 0 0 0 20 0", "m20 15-1.726-2.05", "m4 15 1.726-2.05", "m9 18 .722-3.25")
                     "calendar-days" -> listOf("M8 2v4", "M16 2v4", "M3 10h18", "M5 4h14a2 2 0 0 1 2 2v14H3V6a2 2 0 0 1 2-2Z", "M8 14h.01", "M12 14h.01", "M16 14h.01", "M8 18h.01", "M12 18h.01", "M16 18h.01")

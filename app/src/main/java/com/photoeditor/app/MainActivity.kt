@@ -104,6 +104,10 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
 import androidx.exifinterface.media.ExifInterface
 
 private val Ink = Color(0xFF343A40)
@@ -112,6 +116,31 @@ private val Accent = Color(0xFF5578E8)
 private val CanvasColor = Color(0xFFF7F8FA)
 
 private data class PhotoEntry(val uri: Uri, val name: String, val date: Long, val relativePath: String = "")
+
+private data class GalleryDateFilter(
+    val startDate: LocalDate? = null,
+    val endDate: LocalDate? = null,
+    val months: Set<YearMonth> = emptySet(),
+    val years: Set<Int> = emptySet()
+) {
+    fun matches(timestamp: Long): Boolean {
+        if (timestamp <= 0L) return false
+        val date = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate()
+        if (years.isNotEmpty()) return date.year in years
+        if (months.isNotEmpty()) return YearMonth.from(date) in months
+        val start = startDate ?: return true
+        val end = endDate ?: start
+        return !date.isBefore(start) && !date.isAfter(end)
+    }
+
+    fun description(): String = when {
+        years.isNotEmpty() -> years.sorted().joinToString(", ") { "${it}년" }
+        months.isNotEmpty() -> months.sorted().joinToString(", ") { "${it.year}년 ${it.monthValue}월" }
+        startDate != null && endDate != null -> "$startDate ~ $endDate"
+        startDate != null -> startDate.toString()
+        else -> "전체 사진"
+    }
+}
 private data class PhotoAlbum(val name: String, val relativePath: String, val photos: List<PhotoEntry>)
 private data class TrashPhotoEntry(
     val uri: Uri,
@@ -367,6 +396,8 @@ private fun PhotoEditorApp() {
     var showExitDialog by remember { mutableStateOf(false) }
     var exitSaveRequested by remember { mutableStateOf(false) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
+    var showGalleryCalendar by remember { mutableStateOf(false) }
+    var galleryDateFilter by remember { mutableStateOf<GalleryDateFilter?>(null) }
     var loading by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var pullDistance by remember { mutableFloatStateOf(0f) }
@@ -936,7 +967,12 @@ private fun PhotoEditorApp() {
     } else {
         val currentDevicePhotos = photos.toList()
         val galleryPhotos = currentDevicePhotos.filterNot { isHiddenPhotoFolder(it.relativePath, hiddenFolders) }
-        val latestGalleryPhotos = rememberUpdatedState(galleryPhotos)
+        val visibleGalleryPhotos = galleryPhotos.filter { photo -> galleryDateFilter?.matches(photo.date) ?: true }
+        val latestGalleryPhotos = rememberUpdatedState(visibleGalleryPhotos)
+        LaunchedEffect(galleryDateFilter) {
+            selected.clear()
+            gridState.scrollToItem(0)
+        }
         // Include parent folders so a single selection can hide an entire tree.
         val availableFolders = (currentDevicePhotos.flatMap { photo ->
             val parts = photo.relativePath.trim('/').split('/').filter { it.isNotBlank() }
@@ -1048,8 +1084,15 @@ private fun PhotoEditorApp() {
                             "trashAlbumPhotos" -> trashAlbums.firstOrNull { it.relativePath == activeTrashAlbumPath }?.name ?: "휴지통 앨범"
                             else -> "PhotoEditor"
                         },
-                        color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold
+                        color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold,
+                        modifier = if (screen == "gallery") Modifier.weight(1f) else Modifier
                     )
+                    if (screen == "gallery") {
+                        Box(Modifier.size(44.dp).clip(CircleShape).clickable { showGalleryCalendar = true }
+                            .semantics { contentDescription = "날짜 조회" }, contentAlignment = Alignment.Center) {
+                            LucideIcon("calendar-days", Modifier.size(24.dp))
+                        }
+                    }
                     if (screen == "home") {
                         Spacer(Modifier.weight(1f))
                         Box(Modifier.size(44.dp).clickable { requestAllFilesAccess() }
@@ -1188,7 +1231,7 @@ private fun PhotoEditorApp() {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(color = Accent)
                             }
-                        } else if (galleryPhotos.isEmpty()) {
+                        } else if (visibleGalleryPhotos.isEmpty()) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Text(
@@ -1196,75 +1239,86 @@ private fun PhotoEditorApp() {
                                         color = Ink, fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        if (hasGalleryAccess) "기기에 저장된 사진이 있는지 확인해 주세요." else "모든 사진을 표시하려면 사진 접근을 허용해 주세요.",
+                                        if (galleryDateFilter != null) "선택한 날짜 범위에 해당하는 사진이 없어요." else if (hasGalleryAccess) "기기에 저장된 사진이 있는지 확인해 주세요." else "모든 사진을 표시하려면 사진 접근을 허용해 주세요.",
                                         color = Muted, fontSize = 13.sp
                                     )
+                                    if (galleryDateFilter != null) {
+                                        TextButton(onClick = { galleryDateFilter = null }) { Text("필터 해제") }
+                                    }
                                     if (!hasGalleryAccess) {
                                         Button(onClick = { permissionLauncher.launch(galleryReadPermissions()) }) { Text("갤러리 접근 허용") }
                                     }
                                 }
                             }
                         } else {
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(3),
-                                state = gridState,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .nestedScroll(pullRefreshConnection)
-                                    .pointerInput(gridState) {
-                                        // Android 기본 롱프레스 시간(약 500ms) 이후 드래그 선택을 시작한다.
-                                        var dragAnchorIndex: Int? = null
+                            Column(Modifier.fillMaxSize()) {
+                                if (galleryDateFilter != null) {
+                                    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(galleryDateFilter!!.description(), color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                        TextButton(onClick = { galleryDateFilter = null }) { Text("필터 해제") }
+                                    }
+                                }
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(3),
+                                    state = gridState,
+                                    modifier = Modifier
+                                        .weight(1f).fillMaxWidth()
+                                        .nestedScroll(pullRefreshConnection)
+                                        .pointerInput(gridState) {
+                                            // Android 기본 롱프레스 시간(약 500ms) 이후 드래그 선택을 시작한다.
+                                            var dragAnchorIndex: Int? = null
 
-                                        fun photoIndexAt(position: Offset): Int? {
-                                            return gridState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
-                                                val left = item.offset.x.toFloat()
-                                                val top = item.offset.y.toFloat()
-                                                val right = left + item.size.width.toFloat()
-                                                val bottom = top + item.size.height.toFloat()
-                                                position.x >= left && position.x < right &&
-                                                        position.y >= top && position.y < bottom
-                                            }?.index
-                                        }
+                                            fun photoIndexAt(position: Offset): Int? {
+                                                return gridState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                                    val left = item.offset.x.toFloat()
+                                                    val top = item.offset.y.toFloat()
+                                                    val right = left + item.size.width.toFloat()
+                                                    val bottom = top + item.size.height.toFloat()
+                                                    position.x >= left && position.x < right &&
+                                                            position.y >= top && position.y < bottom
+                                                }?.index
+                                            }
 
-                                        fun selectGridRange(anchorIndex: Int, currentIndex: Int) {
-                                            val photos = latestGalleryPhotos.value
-                                            val first = minOf(anchorIndex, currentIndex)
-                                            val last = maxOf(anchorIndex, currentIndex)
+                                            fun selectGridRange(anchorIndex: Int, currentIndex: Int) {
+                                                val photos = latestGalleryPhotos.value
+                                                val first = minOf(anchorIndex, currentIndex)
+                                                val last = maxOf(anchorIndex, currentIndex)
 
-                                            // Select every grid item between the long-pressed photo
-                                            // and the current photo, in visual reading order.
-                                            for (index in first..last) {
-                                                val photo = photos.getOrNull(index) ?: continue
-                                                if (photo.uri !in selected) {
-                                                    selected.add(photo.uri)
+                                                // Select every grid item between the long-pressed photo
+                                                // and the current photo, in visual reading order.
+                                                for (index in first..last) {
+                                                    val photo = photos.getOrNull(index) ?: continue
+                                                    if (photo.uri !in selected) {
+                                                        selected.add(photo.uri)
+                                                    }
                                                 }
                                             }
-                                        }
 
-                                        detectDragGesturesAfterLongPress(
-                                            onDragStart = { start ->
-                                                dragAnchorIndex = photoIndexAt(start)
-                                                dragAnchorIndex?.let { selectGridRange(it, it) }
-                                            },
-                                            onDrag = { change, _ ->
-                                                val anchor = dragAnchorIndex
-                                                val currentIndex = photoIndexAt(change.position)
-                                                if (anchor != null && currentIndex != null) {
-                                                    selectGridRange(anchor, currentIndex)
-                                                }
-                                                change.consume()
-                                            },
-                                            onDragEnd = { dragAnchorIndex = null },
-                                            onDragCancel = { dragAnchorIndex = null }
-                                        )
-                                    },
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                items(galleryPhotos, key = { it.uri.toString() }) { photo ->
-                                    val number = selected.indexOf(photo.uri) + 1
-                                    PhotoThumbnail(photo, number.takeIf { it > 0 }) {
-                                        if (number > 0) selected.remove(photo.uri) else selected.add(photo.uri)
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = { start ->
+                                                    dragAnchorIndex = photoIndexAt(start)
+                                                    dragAnchorIndex?.let { selectGridRange(it, it) }
+                                                },
+                                                onDrag = { change, _ ->
+                                                    val anchor = dragAnchorIndex
+                                                    val currentIndex = photoIndexAt(change.position)
+                                                    if (anchor != null && currentIndex != null) {
+                                                        selectGridRange(anchor, currentIndex)
+                                                    }
+                                                    change.consume()
+                                                },
+                                                onDragEnd = { dragAnchorIndex = null },
+                                                onDragCancel = { dragAnchorIndex = null }
+                                            )
+                                        },
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(visibleGalleryPhotos, key = { it.uri.toString() }) { photo ->
+                                        val number = selected.indexOf(photo.uri) + 1
+                                        PhotoThumbnail(photo, number.takeIf { it > 0 }) {
+                                            if (number > 0) selected.remove(photo.uri) else selected.add(photo.uri)
+                                        }
                                     }
                                 }
                             }
@@ -1583,6 +1637,20 @@ private fun PhotoEditorApp() {
                 TextButton(onClick = { confirmPermanentDelete() }) { Text("영구 삭제", color = Color(0xFFC65C5C)) }
             },
             dismissButton = { TextButton(onClick = { showPermanentDeleteDialog = false }) { Text("취소") } }
+        )
+    }
+
+    if (showGalleryCalendar) {
+        GalleryCalendarDialog(
+            onDismiss = { showGalleryCalendar = false },
+            onApply = { filter ->
+                galleryDateFilter = filter
+                showGalleryCalendar = false
+            },
+            onClear = {
+                galleryDateFilter = null
+                showGalleryCalendar = false
+            }
         )
     }
 
@@ -2401,6 +2469,161 @@ private fun CropChip(label: String, selected: Boolean, fontSize: androidx.compos
 }
 
 @Composable
+private fun GalleryCalendarDialog(
+    onDismiss: () -> Unit,
+    onApply: (GalleryDateFilter) -> Unit,
+    onClear: () -> Unit
+) {
+    val today = remember { LocalDate.now() }
+    var visibleMonth by remember { mutableStateOf(YearMonth.from(today)) }
+    var startDate by remember { mutableStateOf<LocalDate?>(null) }
+    var endDate by remember { mutableStateOf<LocalDate?>(null) }
+    var page by remember { mutableStateOf("days") } // days, months, years
+    var selectedMonths by remember { mutableStateOf(setOf<YearMonth>()) }
+    var selectedYears by remember { mutableStateOf(setOf<Int>()) }
+
+    fun chooseDate(date: LocalDate) {
+        if (startDate == null || endDate != null) {
+            startDate = date
+            endDate = null
+        } else {
+            val first = minOf(startDate!!, date)
+            val last = maxOf(startDate!!, date)
+            startDate = first
+            endDate = last
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            when (page) {
+                "days" -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Box(Modifier.size(36.dp).clip(CircleShape).clickable { visibleMonth = visibleMonth.minusMonths(1) }, contentAlignment = Alignment.Center) {
+                        LucideIcon("chevron-left", Modifier.size(22.dp))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { page = "years"; selectedYears = setOf(visibleMonth.year) }) {
+                            Text("${visibleMonth.year}년", color = Ink, fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(onClick = { page = "months"; selectedMonths = setOf(visibleMonth) }) {
+                            Text("${visibleMonth.monthValue}월", color = Ink, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Box(Modifier.size(36.dp).clip(CircleShape).clickable { visibleMonth = visibleMonth.plusMonths(1) }, contentAlignment = Alignment.Center) {
+                        LucideIcon("chevron-right", Modifier.size(22.dp))
+                    }
+                }
+                "months" -> Text("${visibleMonth.year}년 월 선택", color = Ink)
+                else -> Text("연도 선택", color = Ink)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                when (page) {
+                    "days" -> {
+                        val weekdays = listOf("일", "월", "화", "수", "목", "금", "토")
+                        Row(Modifier.fillMaxWidth()) {
+                            weekdays.forEach { day ->
+                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                    Text(day, color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                        val firstDayOffset = visibleMonth.atDay(1).dayOfWeek.value % 7
+                        val daysInMonth = visibleMonth.lengthOfMonth()
+                        val cells = ((firstDayOffset + daysInMonth + 6) / 7) * 7
+                        for (week in 0 until cells / 7) {
+                            Row(Modifier.fillMaxWidth()) {
+                                for (column in 0..6) {
+                                    val dayNumber = week * 7 + column - firstDayOffset + 1
+                                    Box(Modifier.weight(1f).height(38.dp), contentAlignment = Alignment.Center) {
+                                        if (dayNumber in 1..daysInMonth) {
+                                            val date = visibleMonth.atDay(dayNumber)
+                                            val selected = date == startDate || date == endDate
+                                            val inRange = startDate != null && date >= startDate!! && date <= (endDate ?: startDate!!)
+                                            Box(
+                                                Modifier.size(34.dp).clip(CircleShape)
+                                                    .background(if (selected) Accent else if (inRange) Accent.copy(alpha = 0.15f) else Color.Transparent)
+                                                    .clickable { chooseDate(date) },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(dayNumber.toString(), color = if (selected) Color.White else Ink, fontSize = 13.sp,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            when {
+                                startDate == null -> "날짜를 선택하세요."
+                                endDate == null -> "시작일: $startDate · 하루 조회 또는 종료일 선택"
+                                else -> "$startDate ~ $endDate"
+                            }, color = Muted, fontSize = 12.sp
+                        )
+                    }
+                    "months" -> {
+                        Text("월을 하나 또는 여러 개 선택할 수 있어요.", color = Muted, fontSize = 12.sp)
+                        for (row in 0 until 4) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (column in 0 until 3) {
+                                    val month = YearMonth.of(visibleMonth.year, row * 3 + column + 1)
+                                    val checked = month in selectedMonths
+                                    Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                        .background(if (checked) Accent.copy(alpha = 0.16f) else CanvasColor)
+                                        .clickable { selectedMonths = if (checked) selectedMonths - month else selectedMonths + month }
+                                        .padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
+                                        Text("${month.monthValue}월", color = if (checked) Accent else Ink, fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        Text("최근 10년 중 하나 또는 여러 해를 선택하세요.", color = Muted, fontSize = 12.sp)
+                        val currentYear = LocalDate.now().year
+                        for (row in 0 until 5) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (column in 0..1) {
+                                    val year = currentYear - (row * 2 + column)
+                                    val checked = year in selectedYears
+                                    Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                        .background(if (checked) Accent.copy(alpha = 0.16f) else CanvasColor)
+                                        .clickable { selectedYears = if (checked) selectedYears - year else selectedYears + year }
+                                        .padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
+                                        Text("${year}년", color = if (checked) Accent else Ink, fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                when (page) {
+                    "days" -> {
+                        val start = startDate
+                        if (start != null) onApply(GalleryDateFilter(startDate = start, endDate = endDate))
+                    }
+                    "months" -> if (selectedMonths.isNotEmpty()) onApply(GalleryDateFilter(months = selectedMonths))
+                    else -> if (selectedYears.isNotEmpty()) onApply(GalleryDateFilter(years = selectedYears))
+                }
+            }) { Text("조회") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onClear) { Text("전체 보기") }
+                TextButton(onClick = onDismiss) { Text("취소") }
+            }
+        }
+    )
+}
+
+@Composable
 private fun EditorToolButton(icon: String, label: String, rotation: Float = 0f, rotationY: Float = 0f, onClick: () -> Unit) {
     Column(Modifier.width(64.dp).fillMaxHeight().clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         // 편집 도구 아이콘은 30dp, 선 굵기 2px로 통일한다.
@@ -2450,6 +2673,8 @@ private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color
                 if (name == "settings") circle(12f, 12f, 3f)
                 if (name == "camera") circle(12f, 13f, 3f)
             }
+            "chevron-left" -> line(15f,18f,9f,12f,15f,6f)
+            "chevron-right" -> line(9f,18f,15f,12f,9f,6f)
             "minimize-2" -> {
                 line(14f,10f,21f,3f)
                 line(14f,4f,14f,10f,20f,10f)

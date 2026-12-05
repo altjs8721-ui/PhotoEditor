@@ -45,6 +45,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -5025,37 +5027,31 @@ private fun ZoomablePhotoPage(
     }
 }
 
+/** 사진 보기 상단의 아이콘 전용 버튼(재편집·삭제). 밝은 배경 위에 테두리 없이 아이콘만 둔다. */
 @Composable
-private fun ViewerActionButton(
+private fun ViewerIconButton(
     icon: String,
     label: String,
-    modifier: Modifier = Modifier,
-    destructive: Boolean = false,
+    tint: Color,
     onClick: () -> Unit
 ) {
-    val contentColor = if (destructive) Color(0xFFFFB4B4) else Color.White
-    Row(
-        modifier.fillMaxWidth().height(46.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.14f))
+    Box(
+        Modifier.size(44.dp).clip(CircleShape)
             .clickable(onClick = onClick)
             .semantics { contentDescription = label },
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
+        contentAlignment = Alignment.Center
     ) {
-        LucideIcon(icon, Modifier.size(18.dp), color = contentColor)
-        Spacer(Modifier.width(6.dp))
-        Text(label, color = contentColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        LucideIcon(icon, Modifier.size(22.dp), color = tint)
     }
 }
 
 /**
  * albumPhotos의 사진 하나를 전체 화면으로 크게 보는 뷰어.
- * 같은 앨범 안 사진을 좌우로 넘기고, 하단에서 재편집·휴지통 이동을 수행한다.
+ * 같은 앨범 안 사진을 좌우로 넘기고, 오른쪽 위 아이콘으로 재편집·휴지통 이동을 수행한다.
  */
 /**
  * LocalContext에서 실제 Activity를 찾는다(테마 래퍼로 감싸여 있을 수 있다).
- * 뷰어처럼 배경이 검은 화면에서 상태바 아이콘 색을 바꿀 때 쓴다.
+ * 뷰어처럼 상태바 아이콘 색을 바꿀 때 쓴다.
  */
 private fun findHostActivity(context: android.content.Context): Activity? {
     var current: android.content.Context? = context
@@ -5089,7 +5085,7 @@ private fun AlbumPhotoViewer(
     val currentIndex = pagerState.currentPage.coerceIn(0, lastIndex)
     val currentPhoto = photos.getOrNull(currentIndex)
 
-    // 검은 배경에서는 기본(어두운) 상태바·내비게이션바 아이콘이 보이지 않으므로 밝은 아이콘으로 바꾸고,
+    // 밝은 배경(CanvasColor)에서는 기본(어두운) 상태바·내비게이션바 아이콘이 잘 보이므로 그대로 두고,
     // 뷰어를 닫으면 원래 설정으로 되돌린다.
     DisposableEffect(Unit) {
         val activity = findHostActivity(context)
@@ -5097,8 +5093,8 @@ private fun AlbumPhotoViewer(
         val controller = window?.let { WindowCompat.getInsetsController(it, window.decorView) }
         val previousStatus = controller?.isAppearanceLightStatusBars
         val previousNavigation = controller?.isAppearanceLightNavigationBars
-        controller?.isAppearanceLightStatusBars = false
-        controller?.isAppearanceLightNavigationBars = false
+        controller?.isAppearanceLightStatusBars = true
+        controller?.isAppearanceLightNavigationBars = true
         onDispose {
             if (previousStatus != null) controller.isAppearanceLightStatusBars = previousStatus
             if (previousNavigation != null) controller.isAppearanceLightNavigationBars = previousNavigation
@@ -5133,12 +5129,44 @@ private fun AlbumPhotoViewer(
         }
     }
 
-    Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize()) {
+    Surface(color = CanvasColor, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            // 상단 바: 사진 순서를 정중앙에, 재편집·삭제는 오른쪽 위 아이콘으로만 둔다.
+            AnimatedVisibility(
+                visible = chromeVisible,
+                enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
+                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top)
+            ) {
+                Box(
+                    Modifier.fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .height(44.dp)
+                ) {
+                    Text(
+                        "${currentIndex + 1} / ${photos.size}",
+                        color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                    Row(
+                        Modifier.align(Alignment.CenterEnd),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ViewerIconButton("pencil-line", "재편집", Ink) {
+                            currentPhoto?.let(onEdit)
+                        }
+                        ViewerIconButton("trash", "삭제", Danger) {
+                            currentPhoto?.let(onDelete)
+                        }
+                    }
+                }
+            }
+
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxSize(),
                 // 확대 중에는 페이지 넘김을 막아 두 손가락/한 손가락 이동이 사진 이동으로 쓰이게 한다.
+                modifier = Modifier.weight(1f).fillMaxWidth(),
                 userScrollEnabled = !zoomed
             ) { page ->
                 val photo = photos.getOrNull(page)
@@ -5152,73 +5180,35 @@ private fun AlbumPhotoViewer(
                 }
             }
 
-            // 상단 정보 바: 순서 / 파일명 / 해상도·용량
+            // 사진 정보: 사진 아래 오른쪽 정렬(앨범명 / 파일명 / 해상도·용량).
             AnimatedVisibility(
                 visible = chromeVisible,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.TopCenter)
+                enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)
             ) {
                 Column(
                     Modifier.fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent)))
-                        .statusBarsPadding()
-                        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    "${currentIndex + 1} / ${photos.size}",
-                                    color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    albumName,
-                                    color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
-                                )
-                            }
-                            Text(
-                                currentPhoto?.name ?: "",
-                                color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                if (infoLoading) "정보 확인 중..."
-                                else fileInfo?.let { photoInfoLabel(it.width, it.height, it.sizeBytes) } ?: "정보 확인 불가",
-                                color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 하단 액션 바: 재편집 / 삭제(휴지통 이동)
-            AnimatedVisibility(
-                visible = chromeVisible,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                Column(
-                    Modifier.fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))))
                         .navigationBarsPadding()
-                        .padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 12.dp)
+                        .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 14.dp),
+                    horizontalAlignment = Alignment.End
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ViewerActionButton("pencil-line", "재편집", Modifier.weight(1f)) {
-                            currentPhoto?.let(onEdit)
-                        }
-                        ViewerActionButton("trash", "삭제", Modifier.weight(1f), destructive = true) {
-                            currentPhoto?.let(onDelete)
-                        }
-                    }
                     if (currentPhoto != null) {
                         Text(
-                            "삭제하면 기기 휴지통으로 이동합니다",
-                            color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp,
-                            modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)
+                            albumName,
+                            color = Muted, fontSize = 11.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            currentPhoto.name,
+                            color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            if (infoLoading) "정보 확인 중..."
+                            else fileInfo?.let { photoInfoLabel(it.width, it.height, it.sizeBytes) } ?: "정보 확인 불가",
+                            color = Muted, fontSize = 11.sp
                         )
                     }
                 }

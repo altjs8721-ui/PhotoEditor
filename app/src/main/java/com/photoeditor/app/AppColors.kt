@@ -27,3 +27,6 @@ internal val SurfaceMuted = Color(0xFFF0EDE3)
 internal val AccentSoft = Color(0xFFEBEFE2)
 internal val LineWarm = Color(0xFFE5E0D4)
 internal val Brass = Color(0xFF8C7A52)
+
+/** 삭제처럼 되돌리기 어려운 동작의 글자·아이콘(차분한 벽돌색). */
+internal val Danger = Color(0xFFC65C5C)

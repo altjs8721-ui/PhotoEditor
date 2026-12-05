@@ -2138,22 +2138,24 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
     `M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z`
   · 원은 `M cx cy-r a r r 0 1 0 0 2r a r r 0 1 0 0 -2r Z` 형태
     (map-pinned r=2 @12,8 / settings r=3 @12,12 / camera r=3 @12,13)
-- 등록한 아이콘 24종:
+- 등록한 아이콘 25종:
   calendar-days, map-pinned, settings, camera, crop(정적), trash, eye-closed, folder, plus,
   pencil-line, scaling, rotate-ccw, shredder, check-check, check, expand, chevron-right,
-  chevron-left, chevron-last, x, save, undo, redo, undo-2
-- 애니메이션이 필요한 crop/rotate/flip/tilt/restore는 여기 넣지 않고(정적 crop만 등록)
-  MainActivity의 Canvas 구현을 그대로 쓴다. `CanvasAnimatedIcons` 집합이 그 5종을 표시한다.
+  chevron-left, chevron-last, x, save, undo, redo, undo-2, restore
+- restore(상단 원본 복원 버튼)는 애니메이션이 없는 정적 버튼이라 공식 Lucide
+  `rotate-ccw-clock`(되돌리기 화살표 + 시계바늘 `M12 7v5l4 2`)으로 등록해 ImageVector로 그린다.
+- 애니메이션이 필요한 crop/rotate/flip/tilt는 여기 넣지 않고(정적 crop만 등록)
+  MainActivity의 Canvas 구현을 그대로 쓴다. `CanvasAnimatedIcons` 집합이 그 4종을 표시한다.
 
 2) MainActivity.kt
 - `LucideIcon(name, modifier, color, strokeWidth, cropConverge)` 시그니처는 그대로 두고,
   안쪽에서 `LucideIcons.get(name, strokeWidth)`가 있으면
   `Icon(imageVector = it, contentDescription = null, modifier = modifier, tint = color)`로 그리고,
   없으면 기존 `Canvas` 구현으로 떨어진다.
-- Canvas 쪽에는 crop/rotate/flip/tilt/restore 5종과 save-check/skip만 남겼다.
+- Canvas 쪽에는 crop/rotate/flip/tilt 4종과 save-check/skip만 남겼다.
   · crop: `cropConverge`로 두 모서리가 중앙(12,12)으로 0.22만큼 수축하는 애니메이션 그대로
   · rotate/flip/tilt: `EditorToolButton`·툴 선택 아이콘의 `graphicsLayer` 회전/반전/기울기 그대로
-  · restore: 되돌리기 아이콘 그대로
+- `restore`는 Canvas 분기에서 빼고 `LucideIcons`의 ImageVector(rotate-ccw-clock)로 그린다.
 - `minimize-2` 문자열을 모두 `expand`로 교체(휴지통 유형 아이콘, 유형 라벨, 필터,
   배지 배경/글자색, 정렬 순서 키 포함). 해당 자리는 공식 `expand`(네 모서리 바깥 화살표)로 그려진다.
 - 휴지통 "용량" 배지/필터의 `expand`는 이제 실제로 보인다.
@@ -2165,19 +2167,21 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
   · 24종 전부 `ImageVector`가 만들어지고 path가 비지 않는지
   · 모든 path 원문이 `PathParser`로 해석되는지(문자열 오타로 인한 런타임 크래시 예방)
   · calendar-days의 점 6개가 `M8 13h.01` → `RelativeHorizontalTo(0.01)`로 남아 있는지
-  · map-pinned 3 / settings 2 / camera 2 / calendar-days 10 / expand 8 서브패스인지
-  · 결과: 4개 테스트 모두 통과 (`testDebugUnitTest`)
+  · map-pinned 3 / settings 2 / camera 2 / calendar-days 10 / expand 8 / restore 3 서브패스인지
+  · restore가 공식 rotate-ccw-clock 3개 path 그대로인지
+  · 결과: 5개 테스트 모두 통과 (`testDebugUnitTest`)
 
 빌드 확인 (2026-12-05)
 
 - 명령: JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1
 - 결과: BUILD SUCCESSFUL (Kotlin 컴파일·dex·패키징 완료). 남은 경고는 기존 ExifInterface deprecated 2건뿐이다.
-- `testDebugUnitTest`: BUILD SUCCESSFUL (LucideIconsTest 4/4 통과)
+- `testDebugUnitTest`: BUILD SUCCESSFUL (LucideIconsTest 5/5 통과)
 - 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
   1) 위쪽 설정(톱니)·달력(날짜)·지도핀(위치) 아이콘이 이전보다 매끄러운 공식 형태인지,
      달력의 점 3x2 6개가 또렷이 찍히는지
   2) 휴지통 "용량" 배지·필터에 expand 아이콘이 보이는지
   3) "새 편집 앨범 만들기" 버튼에 plus가 보이는지
-  4) 편집 화면 도구 5종(자르기 수축 애니메이션, 회전 회전 애니메이션, 반전 Y축 모션,
-     기울기 흔들림, 되돌리기)이 그대로 동작하는지
-  5) 13dp/12dp/17dp 등 작은 크기에서도 선 굵기·점이 뭉개지지 않는지
+  4) 편집 화면 도구 4종(자르기 수축 애니메이션, 회전 회전 애니메이션, 반전 Y축 모션,
+     기울기 흔들림)이 그대로 동작하는지
+  5) 상단 원본 복원 버튼이 rotate-ccw-clock(화살표+시계바늘)으로 보이고, 눌러서 편집이 초기화되는지
+  6) 13dp/12dp/17dp 등 작은 크기에서도 선 굵기·점이 뭉개지지 않는지

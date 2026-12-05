@@ -54,6 +54,20 @@ class LucideIconsTest {
     }
 
     @Test
+    fun restoreIsTheOfficialRotateCcwClock() {
+        // 상단 원본 복원 버튼: 공식 Lucide rotate-ccw-clock (되돌리기 화살표 + 시계바늘)
+        assertEquals(
+            listOf(
+                "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
+                "M3 3v5h5",
+                "M12 7v5l4 2"
+            ),
+            LUCIDE_SVG_PATHS.getValue("restore")
+        )
+        assertTrue(LucideIcons.get("restore")!!.root.size == 3)
+    }
+
+    @Test
     fun circleAndRectIconsKeepTheirSubPaths() {
         assertEquals(3, LUCIDE_SVG_PATHS.getValue("map-pinned").size)
         assertEquals(2, LUCIDE_SVG_PATHS.getValue("settings").size)

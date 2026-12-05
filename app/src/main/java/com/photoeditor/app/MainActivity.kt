@@ -3715,14 +3715,15 @@ private fun IconAction(name: String, enabled: Boolean, onClick: () -> Unit) {
     }
 }
 
-// 아이콘 자체에 애니메이션(수축·회전·반전·기울기·복원)이 있어 ImageVector 대신 Canvas로 그리는 이름들.
-private val CanvasAnimatedIcons = setOf("crop", "rotate", "flip", "tilt", "restore")
+// 아이콘 자체에 애니메이션(수축·회전·반전·기울기)이 있어 ImageVector 대신 Canvas로 그리는 이름들.
+// restore(원본 복원)는 정적 버튼이라 LucideIcons의 rotate-ccw-clock ImageVector로 그린다.
+private val CanvasAnimatedIcons = setOf("crop", "rotate", "flip", "tilt")
 
 @Composable
 private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color = Ink, strokeWidth: Float = 2f, cropConverge: Float = 0f) {
     // 공식 Lucide SVG 원문을 ImageVector로 옮긴 아이콘은 원본 형태 그대로 그린다.
     // color는 Icon의 tint로, strokeWidth는 (이름, 굵기) 조합별 ImageVector로 반영한다.
-    // crop/rotate/flip/tilt/restore는 아이콘 고유 애니메이션이 있어 아래 Canvas 구현을 유지한다.
+    // crop/rotate/flip/tilt는 아이콘 고유 애니메이션이 있어 아래 Canvas 구현을 유지한다.
     val vector = remember(name, strokeWidth) {
         if (name in CanvasAnimatedIcons) null else LucideIcons.get(name, strokeWidth)
     }
@@ -3738,11 +3739,6 @@ private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color
             drawPath(path, color, style = Stroke(width = strokeWidth * sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
         }
         when (name) {
-            "restore" -> {
-                val p = Path().apply { moveTo(3f*sx,12f*sy); cubicTo(3f*sx,7f*sy,7f*sx,3f*sy,12f*sx,3f*sy); cubicTo(17f*sx,3f*sy,21f*sx,7f*sy,21f*sx,12f*sy); cubicTo(21f*sx,17f*sy,17f*sx,21f*sy,12f*sx,21f*sy) }
-                drawPath(p, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round))
-                line(3f,3f,3f,8f,8f,8f); line(12f,7f,12f,12f,16f,14f)
-            }
             "save-check" -> { line(12.5f,21f,5f,21f,3f,19f,3f,5f,5f,3f,15f,3f,20f,8f,20f,12f); line(7f,3f,7f,7f,8f,8f,15f,8f); line(7f,14f,7f,21f); line(16f,19f,18f,21f,22f,17f) }
             "skip" -> { line(6f,5f,12f,12f,6f,19f); line(13f,5f,19f,12f,13f,19f) }
             "rotate" -> {

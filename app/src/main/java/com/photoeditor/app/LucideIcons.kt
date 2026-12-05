@@ -91,6 +91,12 @@ internal val LUCIDE_SVG_PATHS: Map<String, List<String>> = mapOf(
         "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
         "M3 3v5h5"
     ),
+    // restore: 공식 Lucide rotate-ccw-clock (되돌리기 + 시계바늘). 상단 원본 복원 버튼용 정적 아이콘.
+    "restore" to listOf(
+        "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
+        "M3 3v5h5",
+        "M12 7v5l4 2"
+    ),
     "shredder" to listOf(
         "M4 13V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v5",
         "M14 2v5a1 1 0 0 0 1 1h5",

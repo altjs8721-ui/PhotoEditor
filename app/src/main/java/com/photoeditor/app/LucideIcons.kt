@@ -17,8 +17,9 @@ import androidx.compose.ui.unit.dp
  * - `<circle>`, `<rect>`는 동일한 도형을 그리는 path로 변환해 넣었다.
  *   circle: `M cx cy-r a r r 0 1 0 0 2r a r r 0 1 0 0 -2r Z`
  *   rect(rx): 모서리 라운드를 arc로 편 path
- * - 애니메이션이 필요한 crop/rotate/flip/tilt/restore는 여기 두지 않고
- *   MainActivity의 Canvas 구현을 그대로 사용한다.
+ * - 애니메이션으로 도형 좌표를 직접 흔들어야 하는 crop(모서리 수축)과 tilt(사각형만 기울기)는
+ *   여기 두지 않고 MainActivity의 Canvas 구현을 사용한다. rotate/flip은 ImageVector를 그대로 쓰고
+ *   아이콘 전체를 회전·Y축 반전시켜 애니메이션한다.
  */
 internal val LUCIDE_SVG_PATHS: Map<String, List<String>> = mapOf(
     // calendar-days: rect x=3 y=3 w=18 h=18 rx=2 + 6 dots (h.01 = 지름 2의 점)
@@ -91,6 +92,16 @@ internal val LUCIDE_SVG_PATHS: Map<String, List<String>> = mapOf(
         "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
         "M3 3v5h5"
     ),
+    // flip: 공식 Lucide carets-to-axis-dashed-vertical.
+    // 가운데 점선 축 + 좌우로 마주 보는 두 삼각형(반전 도구). 정적 형태는 애니메이션 없이 그대로 쓴다.
+    "flip" to listOf(
+        "M12 14v2",
+        "M12 20v2",
+        "M12 2v2",
+        "M12 8v2",
+        "M20.288 16.703A1 1 0 0 0 22 16V8a1 1 0 0 0-1.712-.703l-3.99 3.991a1 1 0 0 0-.001 1.424z",
+        "M3.712 16.703A1 1 0 0 1 2 16V8a1 1 0 0 1 1.712-.703l3.99 3.991a1 1 0 0 1 .001 1.424z"
+    ),
     // restore: 공식 Lucide rotate-ccw-clock (되돌리기 + 시계바늘). 상단 원본 복원 버튼용 정적 아이콘.
     "restore" to listOf(
         "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
@@ -158,22 +169,27 @@ internal val LUCIDE_SVG_PATHS: Map<String, List<String>> = mapOf(
 )
 
 object LucideIcons {
+    // 화면에서 부르는 이름 → 공식 Lucide 이름.
+    // 편집도구의 "rotate"(회전)는 공식 rotate-ccw 원문을 그대로 쓴다.
+    private val aliases = mapOf("rotate" to "rotate-ccw")
+
     // (이름, 선 굵기) 조합별로 ImageVector를 한 번만 만들고 재사용한다.
     private val cache = HashMap<String, ImageVector>()
 
     /** 공식 SVG 원문이 등록된 아이콘이면 ImageVector를, 아니면 null을 돌려준다. */
     fun get(name: String, strokeWidth: Float = 2f): ImageVector? {
-        val paths = LUCIDE_SVG_PATHS[name] ?: return null
-        val key = "$name@$strokeWidth"
+        val resolved = aliases[name] ?: name
+        val paths = LUCIDE_SVG_PATHS[resolved] ?: return null
+        val key = "$resolved@$strokeWidth"
         synchronized(cache) {
             cache[key]?.let { return it }
-            val built = build(name, paths, strokeWidth)
+            val built = build(resolved, paths, strokeWidth)
             cache[key] = built
             return built
         }
     }
 
-    fun has(name: String): Boolean = LUCIDE_SVG_PATHS.containsKey(name)
+    fun has(name: String): Boolean = LUCIDE_SVG_PATHS.containsKey(aliases[name] ?: name)
 
     val names: Set<String> = LUCIDE_SVG_PATHS.keys
 

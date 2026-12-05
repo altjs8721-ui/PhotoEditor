@@ -91,6 +91,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -3183,9 +3184,14 @@ private fun PhotoEditorScreen(
                     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                         EditorToolButton("rotate", "회전", rotation = rotateIconAngle.value, onClick = {
                             scope.launch {
+                                // 아이콘은 화살표가 반시계로 20도 꺾였다가 제자리로 돌아온다.
+                                // (사진 자체는 기존대로 반시계 90도씩 회전한다.)
                                 rotateIconAngle.snapTo(0f)
                                 photoRotationCompensation.snapTo(90f)
-                                launch { rotateIconAngle.animateTo(-90f, tween(400)) }
+                                launch {
+                                    rotateIconAngle.animateTo(-20f, tween(150, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                                    rotateIconAngle.animateTo(0f, tween(250, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                                }
                                 update(state.copy(rotation = (state.rotation - 90 + 360) % 360))
                                 photoRotationCompensation.animateTo(0f, tween(400, easing = androidx.compose.animation.core.FastOutSlowInEasing))
                             }
@@ -3208,12 +3214,11 @@ private fun PhotoEditorScreen(
                     }
                 } else {
                     val offset = startOffset * (1f - iconTravel.value)
-                    // 도구별 고유 모션: 자르기는 프레임이 조여졌다 펼쳐지고,
-                    // 기울기는 수평 기준을 중심으로 좌우로 흔들린 뒤 정렬된다.
-                    val motionRotation = when (activeTool) {
-                        "tilt" -> kotlin.math.sin(toolMotion.value * Math.PI * 2.0).toFloat() * 18f
-                        else -> 0f
-                    }
+                    // 도구별 고유 모션: 자르기는 프레임이 조여졌다 펼쳐지고(cropConverge),
+                    // 기울기는 수평 기준선을 고정한 채 사각형만 좌우로 흔들린 뒤 -15도로 돌아온다(tiltDelta).
+                    val tiltDelta = if (activeTool == "tilt") {
+                        kotlin.math.sin(toolMotion.value * Math.PI * 2.0).toFloat() * 16f * (1f - toolMotion.value)
+                    } else 0f
                     val pulse = if (toolMotion.value < 0.16f) 1f + 0.18f * kotlin.math.sin((toolMotion.value / 0.16f) * Math.PI).toFloat() else 1f
                     val cropSqueeze = 1f
                     Box(
@@ -3234,11 +3239,9 @@ private fun PhotoEditorScreen(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             LucideIcon(activeTool!!, Modifier.size(30.dp).graphicsLayer {
-                                rotationZ = if (activeTool == "tilt") motionRotation else 0f
-                                rotationY = if (activeTool == "flip") motionRotation else 0f
                                 scaleX = pulse * cropSqueeze
                                 scaleY = pulse
-                            }, cropConverge = if (activeTool == "crop") cropCornerConverge.value else 0f)
+                            }, cropConverge = if (activeTool == "crop") cropCornerConverge.value else 0f, tiltDelta = tiltDelta)
                             Text(toolLabel, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         }
                     }
@@ -3715,15 +3718,16 @@ private fun IconAction(name: String, enabled: Boolean, onClick: () -> Unit) {
     }
 }
 
-// 아이콘 자체에 애니메이션(수축·회전·반전·기울기)이 있어 ImageVector 대신 Canvas로 그리는 이름들.
-// restore(원본 복원)는 정적 버튼이라 LucideIcons의 rotate-ccw-clock ImageVector로 그린다.
-private val CanvasAnimatedIcons = setOf("crop", "rotate", "flip", "tilt")
+// 아이콘 자체에 좌표 애니메이션이 있어 ImageVector 대신 Canvas로 그리는 이름들.
+// crop은 두 모서리를 중앙으로 수축시키고, tilt는 가운데 수평선을 고정한 채 사각형만 기울인다.
+// rotate/flip은 ImageVector(Lucide 원문)를 그대로 그리고 바깥 graphicsLayer로 회전·반전시킨다.
+private val CanvasAnimatedIcons = setOf("crop", "tilt")
 
 @Composable
-private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color = Ink, strokeWidth: Float = 2f, cropConverge: Float = 0f) {
+private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color = Ink, strokeWidth: Float = 2f, cropConverge: Float = 0f, tiltDelta: Float = 0f) {
     // 공식 Lucide SVG 원문을 ImageVector로 옮긴 아이콘은 원본 형태 그대로 그린다.
     // color는 Icon의 tint로, strokeWidth는 (이름, 굵기) 조합별 ImageVector로 반영한다.
-    // crop/rotate/flip/tilt는 아이콘 고유 애니메이션이 있어 아래 Canvas 구현을 유지한다.
+    // crop/tilt는 도형 좌표가 움직이는 애니메이션(cropConverge·tiltDelta)이 필요해 아래 Canvas 구현을 쓴다.
     val vector = remember(name, strokeWidth) {
         if (name in CanvasAnimatedIcons) null else LucideIcons.get(name, strokeWidth)
     }
@@ -3741,24 +3745,6 @@ private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color
         when (name) {
             "save-check" -> { line(12.5f,21f,5f,21f,3f,19f,3f,5f,5f,3f,15f,3f,20f,8f,20f,12f); line(7f,3f,7f,7f,8f,8f,15f,8f); line(7f,14f,7f,21f); line(16f,19f,18f,21f,22f,17f) }
             "skip" -> { line(6f,5f,12f,12f,6f,19f); line(13f,5f,19f,12f,13f,19f) }
-            "rotate" -> {
-                val p = Path().apply {
-                    moveTo(3f*sx,12f*sy)
-                    cubicTo(3f*sx,7.03f*sy,7.03f*sx,3f*sy,12f*sx,3f*sy)
-                    cubicTo(16.97f*sx,3f*sy,21f*sx,7.03f*sy,21f*sx,12f*sy)
-                    cubicTo(21f*sx,16.97f*sy,16.97f*sx,21f*sy,12f*sx,21f*sy)
-                    cubicTo(8.4f*sx,21f*sy,5.2f*sx,18.9f*sy,3.8f*sx,15.8f*sy)
-                }
-                drawPath(p, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
-                line(3f,3f,3f,8f,8f,8f)
-            }
-            "flip" -> {
-                line(12f,14f,12f,16f); line(12f,20f,12f,22f); line(12f,2f,12f,4f); line(12f,8f,12f,10f)
-                val left = Path().apply { moveTo(3.712f*sx,16.703f*sy); cubicTo(2.6f*sx,17.8f*sy,2f*sx,17.2f*sy,2f*sx,16f*sy); lineTo(2f*sx,8f*sy); cubicTo(2f*sx,6.8f*sy,2.8f*sx,6.3f*sy,3.712f*sx,7.297f*sy); lineTo(7.702f*sx,11.288f*sy); cubicTo(8.2f*sx,11.8f*sy,8.2f*sx,12.2f*sy,7.702f*sx,12.712f*sy); close() }
-                val right = Path().apply { moveTo(20.288f*sx,16.703f*sy); cubicTo(21.4f*sx,17.8f*sy,22f*sx,17.2f*sy,22f*sx,16f*sy); lineTo(22f*sx,8f*sy); cubicTo(22f*sx,6.8f*sy,21.2f*sx,6.3f*sy,20.288f*sx,7.297f*sy); lineTo(16.298f*sx,11.288f*sy); cubicTo(15.8f*sx,11.8f*sy,15.8f*sx,12.2f*sy,16.298f*sx,12.712f*sy); close() }
-                drawPath(left, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
-                drawPath(right, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
-            }
             "crop" -> {
                 // 두 ㄴ/ㄱ 크롭 모서리를 각각 중앙(12,12) 방향으로 수축시킨다.
                 // 경로 좌표만 보간하므로 선 굵기는 유지되고, 복귀 시 원래 위치로 돌아온다.
@@ -3781,11 +3767,39 @@ private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color
                 drawPath(b, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
             }
             "tilt" -> {
-                val p = Path().apply {
-                    moveTo(3.518f*sx,7.103f*sy); lineTo(16.897f*sx,3.518f*sy)
-                    lineTo(20.482f*sx,16.897f*sy); lineTo(7.103f*sx,20.482f*sy); close()
+                // 공식 Lucide square(x=3..21, y=3..21, rx=2)를 중심 (12,12) 기준 0.77배로 줄인 사각형.
+                // 모서리 반경도 같은 비율(2 * 0.77)로 줄어 형태가 유지되고, 선 굵기는 다른 도구와 같이 2로 남긴다.
+                // 가운데 수평선(M2 12h20)은 고정한 채 사각형만 -15도에서 좌우로 흔들린다.
+                val half = 9f * 0.77f
+                val radius = 2f * 0.77f
+                val left = 12f - half
+                val top = 12f - half
+                val right = 12f + half
+                val bottom = 12f + half
+                fun px(v: Float) = v * sx
+                fun py(v: Float) = v * sy
+                // 모서리 호의 바운딩 박스(중심 반경 radius)
+                fun arcRect(cxUnit: Float, cyUnit: Float) = Rect(
+                    px(cxUnit - radius), py(cyUnit - radius),
+                    px(cxUnit + radius), py(cyUnit + radius)
+                )
+                val square = Path().apply {
+                    moveTo(px(left + radius), py(top))
+                    lineTo(px(right - radius), py(top))
+                    arcTo(arcRect(right - radius, top + radius), -90f, 90f, false)
+                    lineTo(px(right), py(bottom - radius))
+                    arcTo(arcRect(right - radius, bottom - radius), 0f, 90f, false)
+                    lineTo(px(left + radius), py(bottom))
+                    arcTo(arcRect(left + radius, bottom - radius), 90f, 90f, false)
+                    lineTo(px(left), py(top + radius))
+                    arcTo(arcRect(left + radius, top + radius), 180f, 90f, false)
+                    close()
                 }
-                drawPath(p, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                val stroke = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+                // 사각형만 돌린다. 수평선(기준선)은 아이콘의 수평을 그대로 유지한다.
+                withTransform({ rotate(-15f + tiltDelta, pivot = Offset(size.width / 2f, size.height / 2f)) }) {
+                    drawPath(square, color, style = stroke)
+                }
                 line(2f,12f,22f,12f)
             }
         }

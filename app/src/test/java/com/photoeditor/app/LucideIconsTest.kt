@@ -25,6 +25,51 @@ class LucideIconsTest {
     }
 
     @Test
+    fun rotateUsesTheOfficialRotateCcw() {
+        // 편집도구의 회전은 공식 rotate-ccw 원문을 그대로 쓴다(별칭 등록).
+        val vector = LucideIcons.get("rotate")
+        assertNotNull("rotate ImageVector is null", vector)
+        assertEquals(LucideIcons.get("rotate-ccw")!!.root.size, vector!!.root.size)
+        assertTrue(LucideIcons.has("rotate"))
+        assertEquals(
+            listOf(
+                "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
+                "M3 3v5h5"
+            ),
+            LUCIDE_SVG_PATHS.getValue("rotate-ccw")
+        )
+    }
+
+    @Test
+    fun flipIsTheOfficialCaretsToAxisDashedVertical() {
+        // 반전 도구: 공식 carets-to-axis-dashed-vertical (가운데 점선 축 + 좌우 삼각형)
+        assertEquals(
+            listOf(
+                "M12 14v2",
+                "M12 20v2",
+                "M12 2v2",
+                "M12 8v2",
+                "M20.288 16.703A1 1 0 0 0 22 16V8a1 1 0 0 0-1.712-.703l-3.99 3.991a1 1 0 0 0-.001 1.424z",
+                "M3.712 16.703A1 1 0 0 1 2 16V8a1 1 0 0 1 1.712-.703l3.99 3.991a1 1 0 0 1 .001 1.424z"
+            ),
+            LUCIDE_SVG_PATHS.getValue("flip")
+        )
+        assertEquals(6, LucideIcons.get("flip")!!.root.size)
+    }
+
+    @Test
+    fun cropKeepsTheOfficialStaticForm() {
+        // 자르기 도구의 정지 형태(Canvas가 cropConverge 0에서 그리는 모서리와 같은 원문)
+        assertEquals(
+            listOf(
+                "M6 2v14a2 2 0 0 0 2 2h14",
+                "M18 22V8a2 2 0 0 0-2-2H2"
+            ),
+            LUCIDE_SVG_PATHS.getValue("crop")
+        )
+    }
+
+    @Test
     fun everyPathParsesIntoPathNodes() {
         for ((name, paths) in LUCIDE_SVG_PATHS) {
             assertTrue("$name has no path data", paths.isNotEmpty())

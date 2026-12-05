@@ -2185,3 +2185,70 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
      기울기 흔들림)이 그대로 동작하는지
   5) 상단 원본 복원 버튼이 rotate-ccw-clock(화살표+시계바늘)으로 보이고, 눌러서 편집이 초기화되는지
   6) 13dp/12dp/17dp 등 작은 크기에서도 선 굵기·점이 뭉개지지 않는지
+
+편집도구 4종 아이콘 형태·애니메이션 개선 (2026-12-05)
+
+배경
+- 편집 화면 아래 도구 상자의 회전·반전·자르기·기울기 아이콘이 손으로 옮긴 좌표(마름모 근사,
+  cubic 근사 원호)로 그려져 공식 Lucide 도형과 어긋났고, 기울기 애니메이션은 아이콘 전체에
+  `rotationZ`를 걸어 가운데 수평 기준선까지 같이 돌아갔다.
+- 형태는 `LucideIcons.kt`의 공식 SVG 원문으로 정리하고, 애니메이션은 도구별로 의도한 부분만
+  움직이도록 다시 잡았다. 사진 자체의 편집 동작(반시계 90도 회전, 좌우 반전, 자르기 비율,
+  기울기 각도 조절)은 그대로다.
+
+1) LucideIcons.kt
+- `flip` 추가: 공식 Lucide `carets-to-axis-dashed-vertical` 원문 6개 path
+  (`M12 14v2` / `M12 20v2` / `M12 2v2` / `M12 8v2` + 좌우 삼각형 2개, 1 1 아크 포함)을 그대로 등록.
+- `rotate` 별칭 추가: 화면에서 부르는 `"rotate"`(회전)를 공식 `"rotate-ccw"`로 연결한다.
+  `aliases = mapOf("rotate" to "rotate-ccw")`로 `get()/has()`가 같은 원문을 돌려주고,
+  캐시 키는 실제 이름(`rotate-ccw@2.0`)을 쓴다.
+- crop/tilt는 도형 좌표를 직접 흔들어야 해서 여전히 MainActivity의 Canvas가 그린다.
+
+2) MainActivity.kt
+- `CanvasAnimatedIcons`를 `setOf("crop", "tilt")`로 줄이고, Canvas의 `rotate`/`flip` 분기를 삭제했다.
+  두 아이콘은 이제 ImageVector(Lucide 원문)를 그리고 바깥 `graphicsLayer`로만 움직인다.
+- `LucideIcon(...)`에 `tiltDelta: Float = 0f`를 추가했다(기본값 0이라 다른 화면 호출은 그대로).
+- 회전(rotate)
+  · 형태: 공식 `rotate-ccw`(반시계 원호 + `M3 3v5h5` 화살표).
+  · 애니메이션: 아이콘을 `-90f`로 400ms 도는 대신 `0f → -20f`(150ms) → `0f`(250ms)로
+    화살표가 반시계로 20도 꺾였다가 부드럽게 돌아온다. 사진 자체는 기존대로 반시계 90도씩 회전하고,
+    사진 회전 보정(`photoRotationCompensation`) 타임라인도 400ms 그대로다.
+- 반전(flip)
+  · 형태: 공식 `carets-to-axis-dashed-vertical`(가운데 점선 축 + 좌우로 마주 보는 삼각형).
+  · 애니메이션: 기존대로 `flipIconAngle`의 `rotationY` 0f → 180f(260ms). 아이콘이 좌우 대칭이라
+    180도 상태가 시작 상태와 같은 그림이므로, 끝난 뒤 `0f`로 되돌리는 스냅은 화면에 보이지 않는다.
+- 자르기(crop)
+  · 정지 상태(`cropConverge == 0f`)는 공식 `crop` 원문(`M6 2v14a2 2 0 0 0 2 2h14` /
+    `M18 22V8a2 2 0 0 0-2-2H2`, 둥근 모서리 반경 2)을 그대로 유지한다.
+  · 도구를 누르면 두 ㄴ/ㄱ 모서리가 중앙(12,12)으로 0.22만큼 모였다가(250ms) 다시 원위치(300ms)한다.
+- 기울기(tilt)
+  · 정지 형태: 공식 Lucide `square`(x=3..21, y=3..21, rx=2)를 중심 (12,12) 기준 0.77배로 줄이고
+    반시계 15도 기울인 둥근 사각형(모서리 반경도 2 × 0.77 = 1.54로 함께 축소) + 가운데 고정 수평선
+    `M2 12h20`. 도구를 열지 않은 기본 상태부터 이 -15도 형태로 보인다.
+  · 애니메이션: `tiltDelta = sin(2π·t) × 16 × (1 − t)` (t = `toolMotion` 0→1, 500ms).
+    사각형만 `-15f + tiltDelta`로 돌아 반시계로 약 12도 더 기울었다가(최대 -27도) 반대쪽으로 약 4도
+    넘어갔다가(-11도) -15도로 잦아든다. 가운데 수평선은 `drawScope.rotate` 바깥에서 그려 항상 수평이다.
+    (기존에는 아이콘 전체에 `rotationZ`를 걸어 수평선까지 같이 돌아갔다.)
+  · 선 굵기는 좌표를 미리 0.77배로 계산해 그려 다른 도구와 같은 2로 유지된다(스케일 변환으로
+    굵기까지 얇아지지 않게).
+
+3) LucideIconsTest.kt (5 → 8개)
+- `rotateUsesTheOfficialRotateCcw`: `"rotate"`가 `rotate-ccw`와 같은 2개 path로 만들어지는지, `has("rotate")`가 참인지
+- `flipIsTheOfficialCaretsToAxisDashedVertical`: 공식 6개 path 원문과 서브패스 수(6) 확인
+- `cropKeepsTheOfficialStaticForm`: crop 정지 형태 2개 path 원문 확인
+- 기존 5개(전체 빌드/파싱, calendar 점, restore, 서브패스 수) 그대로 통과
+
+4) 검증
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL, `LucideIconsTest` 8/8 통과
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL (Kotlin 컴파일·dex·패키징 완료). 남은 경고는 기존 ExifInterface deprecated 2건뿐이다.
+- 기울기 도형은 같은 계산을 24유닛 격자에 다시 그려 확인했다: 정지 -15도에서 이전 마름모 꼭짓점
+  (3.518,7.103 / 16.897,3.518 / 20.482,16.897 / 7.103,20.482)과 일치하고, 모서리만 둥글게 바뀐 형태다.
+- 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
+  1) 도구 상자 기본 상태에서 회전이 rotate-ccw(반시계 원호+화살표), 반전이 점선 축+좌우 삼각형으로 보이는지
+  2) 회전을 누를 때 아이콘이 90도 크게 돌지 않고 20도만 꺾였다 돌아오는지, 사진은 그대로 반시계 90도 회전하는지
+  3) 반전을 누를 때 삼각형이 Y축으로 접혔다 펴지고, 끝난 뒤 아이콘이 튀지 않는지(대칭이라 스냅이 안 보여야 함)
+  4) 자르기를 누를 때 두 모서리가 중앙으로 모였다 펴지는지, 정지 상태 형태가 선명한지
+  5) 기울기 아이콘이 기본부터 -15도로 기울어 보이고, 눌렀을 때 수평선은 그대로인 채 사각형만 흔들리는지
+  6) 네 아이콘의 선 굵기가 서로 같아 보이는지(기울기 사각형이 얇아 보이면 안 됨)

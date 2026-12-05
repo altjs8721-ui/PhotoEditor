@@ -3031,3 +3031,54 @@ DB에 조용히 기록·동기화되도록 연결했다. 재편집 화면, ZIP �
   필요해지면 edited_photos를 바탕으로 별도 표를 붙이면 된다.
 - 1단계에서 만든 편집 이력을 읽어 원본+설정으로 여는 재편집 화면 연결.
   (ZIP 백업은 같은 날 별도 커밋으로 올라와 있다.)
+
+[2026-12-05 기울기 보정 후 자르기 진입 시 기울기 초기화 버그 수정]
+
+증상: [기울기]로 각도를 맞춘 뒤 [자르기]로 바꾸면 사진이 0도로 돌아간 것처럼 보이고,
+자르기 프레임이 가리키는 영역도 저장 결과와 달랐다.
+
+원인:
+- 자르기 화면용 cropBitmap을 applyTransforms(baseState.copy(tiltDegrees = 0f, ...))로 만들어
+  기울기 회전이 빠져 있었다. CropEditor에는 회전 레이어가 없어 0도 사진이 그대로 보였다.
+- 기울기가 있으면 저장(applyTransforms)은 회전된 사진 안의 '최대 중심 크롭'을 먼저 남기는데,
+  화면 기준 사진은 기울기 없는 비율 크롭이라 프레임이 가리키는 영역도 서로 어긋났다.
+
+수정:
+1) cropBaseStateForCrop(state)를 순수 함수로 분리. 회전·반전·기울기는 그대로 두고 자르기
+   프레임 값(cropCircle/cropX/cropY/cropScale/cropContentScale)만 비운다.
+   기울기가 있으면 cropRatio를 유지해 저장이 남기는 최대 중심 크롭을 기준 사진으로 쓰고,
+   기울기가 없으면 사진 전체를 기준으로 삼아 프레임 밖으로 이동해 다른 부분을 고를 수 있게 한다.
+2) cropBitmap은 이 상태로 applyTransforms를 그대로 호출한다. 저장과 같은 함수·같은 순서를 쓰므로
+   자르기 화면에 기울기·회전·반전이 구워진 사진이 보이고, 화면 프레임과 저장 영역이 같아진다.
+   기준 사진은 미리보기 해상도(긴 변 1600px, downscaleForPreview)로 만들어 비율을 바꿀 때마다
+   원본 해상도 회전 크롭을 다시 만들지 않는다. CropEditor 내부 축소는 같은 도우미를 쓴다.
+3) 자르기 프레임 식을 cropFrameSize / cropPanBounds / cropWindowInPixels로 모아
+   CropEditor(캔버스·핸들 히트), clampCropPan, applyTransforms의 cropRegion이 같은 식을 쓰게 했다.
+4) applyTransforms의 기울기 최대 중심 크롭 탐색을 inscribedTiltCropHeight로 분리하고,
+   자르기 확대(cropContentScale)가 사진에 적용된 뒤의 크기로 탐색하도록 고쳤다.
+   확대 상태에서 기울기를 쓰면 저장본이 화면보다 더 확대되던 불일치가 함께 해결된다.
+5) 기울기 → 자르기 → 기울기 → 자르기로 오가도 tiltDegrees가 유지되고, 기울기 초기화 버튼으로만
+   0도가 된다. 자르기 비율(가로/세로/원형)을 바꾸면 저장과 같이 새 비율의 최대 중심 크롭이 기준이 된다.
+
+검증 (2026-12-05, 이 작업 환경):
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL. 전체 128개 중 실패 0.
+  새로 추가한 TiltCropConsistencyTest 10개 포함: 기울기 유지(회귀), 자르기 인자만 초기화,
+  기울기 없을 때 사진 전체 기준, 화면 프레임 == 저장 창(비율·배율·자르기 확대·이동 조합),
+  창이 사진 밖으로 나가지 않음, 기울기 크롭의 비율/최대성/확대 배율, 미리보기 확대 배율과의 관계,
+  기울기 0도에서의 비율 크롭, 도구 왕복.
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL. 경고는 기존 ExifInterface·getLatLong deprecated 두 건뿐이다.
+
+알려진 한계(실기기 확인 때 함께 볼 것):
+- 기울기 도구의 미리보기(EditorPreview)는 자르기 이동(pan)이 이미 들어 있는 상태에서 기울기를
+  적용하면, 화면은 비율 크롭 기준으로 이동량을 곱하고 저장은 기울기 크롭 기준으로 곱해 이동량이
+  cover 배율만큼(기울기 10도에서 약 1.2배) 크게 보인다. 프레임 크기와 구도 중심은 같고 이동만
+  미세하게 어긋나며, 기울기 드래그 중 비트맵 재생성을 막으려고 둔 구조 때문이다. 자르기 화면
+  (CropEditor)과 저장은 일치한다.
+- 실기기(갤럭시) 확인 항목:
+  1) 기울기 10도 → [자르기]에서 사진이 기울어진 그대로 보이고 프레임을 움직일 수 있는지
+  2) 그 상태로 저장 → 미리보기와 같은 구도로 저장되는지(모서리에 투명 여백 없음)
+  3) 자르기에서 핀치 확대·이동 후 저장 → 확대 배율이 화면과 같은지
+  4) 비율을 16:9 → 1:1 → 원형으로 바꿔도 기울기가 유지되는지
+  5) 자르기 → 기울기 → 자르기 왕복 후에도 프레임·이동이 초기화되지 않는지

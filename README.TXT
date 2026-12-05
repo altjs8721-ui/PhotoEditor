@@ -2658,3 +2658,55 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
      [계속 편집]은 편집 화면에 남으며 [저장 없이 종료]는 저장 없이 나가는지(새 편집본이 생기지 않는지)
   4) 여러 장 연속 편집에서 앞 사진을 저장한 뒤 다음 사진을 저장 없이 나가도,
      저장된 편집본이 갤러리·앨범 목록에 바로 보이는지
+
+============================================================
+[2026-12-05 홈 화면 갤러리 카드 4열 × 4줄(16장) 표시]
+============================================================
+
+1) 무엇이 바뀌었나
+
+- 홈 화면 "갤러리 사진 보기" 카드의 미리보기 그리드를 2줄(8장)에서
+  4열 × 4줄(최대 16장)로 늘렸다. 사진이 16장보다 적으면 있는 만큼만,
+  마지막 줄은 남은 장수만큼만 표시한다.
+- 4줄이 화면 아래로 잘리지 않도록 카드 높이 배분과 썸네일 크기 계산을
+  함께 손봤다.
+  1) 벤토 비율: 갤러리 카드 weight 3f → 1.7f, 편집/업로드 카드 줄 weight 2f → 1f.
+     화면 높이의 약 63%를 갤러리 카드가 쓴다. 하단 두 카드의 균형은 그대로다.
+  2) 카드 안 여백: 제목 줄과 부제 사이 간격 12dp → 10dp, 제목 줄의 "›" 30sp → 24sp.
+  3) 썸네일 간격 6dp → 5dp, 카드 패딩 18dp는 유지.
+- 그리드를 LazyVerticalGrid에서 BoxWithConstraints + Column/Row로 바꿨다.
+  LazyVerticalGrid는 칸 크기를 폭으로만 정해서 카드 높이가 모자라면 아래 줄이
+  잘리기 때문이다. 지금은 카드 안 남은 폭·높이 중 작은 쪽에 맞춰 정사각형
+  한 칸 크기를 정하므로, 작은 화면·큰 글자 설정에서도 4줄이 모두 보인다
+  (높이가 모자라면 칸이 조금 작아지고 가운데 정렬된다).
+- 계산은 순수 함수로 분리했다: HomeGallery.kt
+  · homeGalleryCellDp(availableWidthDp, availableHeightDp, gapDp, columns, rows)
+  · homeGalleryRows(photos, columns, maxItems) — 최대 16장, 4장씩 자르기
+  · 상수 HOME_GALLERY_COLUMNS=4, HOME_GALLERY_ROWS=4, HOME_GALLERY_ITEM_COUNT=16,
+    HOME_GALLERY_GAP_DP=5f
+
+2) 기준 계산 (갤럭시 세로 360dp 폭 기준)
+
+- 카드 안쪽 폭 292dp → 칸 (292 - 5×3) / 4 = 69.25dp, 4줄 높이 292dp.
+- 카드가 담아야 하는 높이 = 4줄 292dp + 제목 줄·부제·간격 약 63dp + 패딩 36dp ≈ 391dp.
+- 화면 780dp에서 홈 영역 높이가 약 640~654dp이므로 1.7 : 1 배분이면
+  갤러리 카드가 약 400~410dp를 받아 4줄이 온전히 들어가고 10~20dp가 남는다.
+- 남는 높이는 카드 아래쪽 여백으로 두고, 폭이 남는 경우(아주 작은 화면)에는
+  줄을 가운데 정렬한다.
+
+3) 검증 (2026-12-05)
+
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL (AlbumMergeTest 11, DragSelectionTest 22, EditorExitTest 5,
+  ExampleUnitTest 1, HomeGalleryTest 7, LucideIconsTest 9, PhotoViewerInfoTest 6,
+  TiltEditorTest 16 = 77/77)
+  HomeGalleryTest는 16장 상한·마지막 줄 장수, 폭 기준/높이 기준 칸 크기,
+  여러 화면 크기에서 4줄이 넘치지 않는지, 높이 무제한·0 크기 예외를 확인한다.
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL. 남은 경고는 기존 ExifInterface deprecated 경고뿐이다.
+- 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
+  1) 홈 화면 갤러리 카드에 4열 × 4줄이 모두 보이고 맨 아래 줄이 잘리지 않는지
+  2) 16장이 넘는 갤러리에서 16장까지만 표시되는지
+  3) 사진이 8장·10장처럼 4의 배수가 아닐 때 마지막 줄이 자연스러운지
+  4) 하단 "편집한 사진 / 업로드용 사진" 카드 썸네일이 찌그러지거나 잘리지 않는지
+  5) 글자 크기를 크게 설정해도 4줄이 잘리지 않는지

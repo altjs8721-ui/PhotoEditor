@@ -2060,20 +2060,21 @@ private fun PhotoEditorApp() {
                         }
                     }
                     "home" -> {
-                        // Main dashboard proportions: gallery 60%, edit and upload 20% each.
+                        // Main dashboard proportions: 갤러리 카드가 4열 × 4줄 정사각형 썸네일을
+                        // 잘리지 않게 담도록 높이의 약 63%를 쓰고, 편집/업로드 카드가 나머지를 나눠 쓴다.
                         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(
-                                Modifier.weight(3f).fillMaxWidth()
+                                Modifier.weight(1.7f).fillMaxWidth()
                                     .clip(RoundedCornerShape(18.dp))
                                     .background(Color.White)
                                     .clickable { screen = "gallery" }
                                     .padding(18.dp)
                             ) {
-                                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("갤러리 사진 보기", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                                         Spacer(Modifier.weight(1f))
-                                        Text("›", color = Muted, fontSize = 30.sp)
+                                        Text("›", color = Muted, fontSize = 24.sp)
                                     }
                                     Text("선택한 폴더의 사진을 확인하고 편집하세요.", color = Muted, fontSize = 13.sp)
                                     if (loading) {
@@ -2085,21 +2086,31 @@ private fun PhotoEditorApp() {
                                             Text("갤러리 사진 보기", color = Muted, fontSize = 14.sp)
                                         }
                                     } else {
-                                        LazyVerticalGrid(
-                                            columns = GridCells.Fixed(4),
-                                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            userScrollEnabled = false
-                                        ) {
-                                            items(galleryPhotos.take(8), key = { "home-${it.uri}" }) { photo ->
-                                                AlbumCoverImage(photo, Modifier.fillMaxWidth().aspectRatio(1f))
+                                        // 남은 폭·높이 중 작은 쪽에 맞춰 한 칸 크기를 정해 4줄이 모두 보이게 한다.
+                                        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                                            val gap = HOME_GALLERY_GAP_DP.dp
+                                            val cell = homeGalleryCellDp(maxWidth.value, maxHeight.value).dp
+                                            val rows = homeGalleryRows(galleryPhotos)
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalArrangement = Arrangement.spacedBy(gap)
+                                            ) {
+                                                rows.forEach { rowPhotos ->
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally)
+                                                    ) {
+                                                        rowPhotos.forEach { photo ->
+                                                            AlbumCoverImage(photo, Modifier.size(cell))
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                            Row(Modifier.weight(2f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Box(
                                     Modifier.weight(1f).fillMaxHeight()
                                         .clip(RoundedCornerShape(18.dp))

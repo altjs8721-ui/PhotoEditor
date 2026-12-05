@@ -40,7 +40,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -761,6 +761,8 @@ private fun PhotoEditorApp() {
     var showNewAlbumDialog by remember { mutableStateOf(false) }
     var albumManagementMode by remember { mutableStateOf(false) }
     val selectedAlbumPaths = remember { mutableStateListOf<String>() }
+    // 앨범 상세(albumPhotos)에서 길게 눌러 드래그하거나 탭해 고른 사진들.
+    val albumSelectedUris = remember { mutableStateListOf<Uri>() }
     var showRenameAlbumDialog by remember { mutableStateOf(false) }
     var renameAlbumName by remember { mutableStateOf("") }
     var renameAlbumNameField by remember { mutableStateOf(TextFieldValue("")) }
@@ -1207,6 +1209,8 @@ private fun PhotoEditorApp() {
                 moveToTrashBatchIndex = 0
                 advanceEditorAfterTrash = false
                 clearAlbumSelectionAfterTrash = false
+                // 앨범 상세에서 고른 사진이 휴지통으로 넘어갔으니 선택을 비운다.
+                albumSelectedUris.clear()
                 refreshPhotos()
                 refreshTrash()
                 if (shouldAdvance && editorQueue.isNotEmpty()) advanceEditorQueue()
@@ -1554,6 +1558,7 @@ private fun PhotoEditorApp() {
             selectedTrashUris.clear()
         }
         if (screen != "trash" && screen != "trashAlbumPhotos") selectedTrashUris.clear()
+        if (screen != "albumPhotos") albumSelectedUris.clear()
         previousScreen = screen
     }
 
@@ -1572,6 +1577,10 @@ private fun PhotoEditorApp() {
                 (albumManagementMode || selectedAlbumPaths.isNotEmpty()) -> {
             albumManagementMode = false
             selectedAlbumPaths.clear()
+            true
+        }
+        screen == "albumPhotos" && albumSelectedUris.isNotEmpty() -> {
+            albumSelectedUris.clear()
             true
         }
         screen == "gallery" && selected.isNotEmpty() -> {
@@ -1596,6 +1605,7 @@ private fun PhotoEditorApp() {
             else -> "home"
         }
         selected.clear()
+        albumSelectedUris.clear()
     }
 
     if (inEditor) {
@@ -1746,6 +1756,36 @@ private fun PhotoEditorApp() {
                             filled = true,
                             modifier = Modifier.weight(1f)
                         ) { startEditingSelectedPhotos() }
+                    }
+                }
+                AnimatedVisibility(visible = screen == "albumPhotos" && albumSelectedUris.isNotEmpty()) {
+                    // 앨범 상세의 다중 선택 바. [편집]은 고른 사진들을 순서대로 편집기에 올리고,
+                    // [삭제]는 시스템 휴지통으로 보낸다.
+                    val albumForBar = activeAlbum
+                    SlimSelectionBar(
+                        badgeText = "${albumSelectedUris.size}개 선택됨",
+                        modifier = Modifier.fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        destructiveLabel = "삭제",
+                        destructiveIcon = "trash",
+                        destructiveEnabled = albumSelectedUris.isNotEmpty(),
+                        onDestructive = { requestMoveToTrash(albumSelectedUris.toList()) }
+                    ) {
+                        SlimBarButton(
+                            "pencil-line",
+                            "편집",
+                            enabled = albumForBar != null,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            val queue = albumForBar?.photos?.filter { it.uri in albumSelectedUris }.orEmpty()
+                            if (queue.isNotEmpty()) {
+                                albumSelectedUris.clear()
+                                editorQueue = queue
+                                editorIndex = 0
+                                activeEditAlbumPath = albumForBar?.relativePath
+                            }
+                        }
                     }
                 }
                 AnimatedVisibility(visible = (screen == "editAlbums" || screen == "uploadAlbums") && albumManagementMode) {
@@ -2061,59 +2101,30 @@ private fun PhotoEditorApp() {
                                         TextButton(onClick = { galleryDateFilter = null }) { Text("필터 해제") }
                                     }
                                 }
+                                // 길게 누른 뒤 드래그하면 지나간 사진이 선택/해제되고,
+                                // 손가락이 위·아래 가장자리에 머물면 그리드가 스스로 스크롤된다.
+                                val galleryDrag = remember { DragRangeGesture<Uri>() }
+                                galleryDrag.items = { latestGalleryPhotos.value.map { it.uri } }
+                                galleryDrag.selected = { selected.toList() }
+                                galleryDrag.apply = { next ->
+                                    selected.clear()
+                                    selected.addAll(next)
+                                }
+                                galleryDrag.indexAt = { position -> gridState.dragIndexOf(position) }
+                                DragRangeAutoScroll(
+                                    gesture = galleryDrag,
+                                    edgePx = with(density) { DRAG_AUTO_SCROLL_EDGE_DP.dp.toPx() },
+                                    maxStepPx = with(density) { DRAG_AUTO_SCROLL_MAX_STEP_DP.dp.toPx() },
+                                    bottomInsetPx = { 0f },
+                                    scrollBy = { dy -> gridState.scrollBy(dy) }
+                                )
                                 LazyVerticalGrid(
                                     columns = GridCells.Fixed(3),
                                     state = gridState,
                                     modifier = Modifier
                                         .weight(1f).fillMaxWidth()
                                         .nestedScroll(pullRefreshConnection)
-                                        .pointerInput(gridState) {
-                                            // Android 기본 롱프레스 시간(약 500ms) 이후 드래그 선택을 시작한다.
-                                            var dragAnchorIndex: Int? = null
-
-                                            fun photoIndexAt(position: Offset): Int? {
-                                                return gridState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
-                                                    val left = item.offset.x.toFloat()
-                                                    val top = item.offset.y.toFloat()
-                                                    val right = left + item.size.width.toFloat()
-                                                    val bottom = top + item.size.height.toFloat()
-                                                    position.x >= left && position.x < right &&
-                                                            position.y >= top && position.y < bottom
-                                                }?.index
-                                            }
-
-                                            fun selectGridRange(anchorIndex: Int, currentIndex: Int) {
-                                                val photos = latestGalleryPhotos.value
-                                                val first = minOf(anchorIndex, currentIndex)
-                                                val last = maxOf(anchorIndex, currentIndex)
-
-                                                // Select every grid item between the long-pressed photo
-                                                // and the current photo, in visual reading order.
-                                                for (index in first..last) {
-                                                    val photo = photos.getOrNull(index) ?: continue
-                                                    if (photo.uri !in selected) {
-                                                        selected.add(photo.uri)
-                                                    }
-                                                }
-                                            }
-
-                                            detectDragGesturesAfterLongPress(
-                                                onDragStart = { start ->
-                                                    dragAnchorIndex = photoIndexAt(start)
-                                                    dragAnchorIndex?.let { selectGridRange(it, it) }
-                                                },
-                                                onDrag = { change, _ ->
-                                                    val anchor = dragAnchorIndex
-                                                    val currentIndex = photoIndexAt(change.position)
-                                                    if (anchor != null && currentIndex != null) {
-                                                        selectGridRange(anchor, currentIndex)
-                                                    }
-                                                    change.consume()
-                                                },
-                                                onDragEnd = { dragAnchorIndex = null },
-                                                onDragCancel = { dragAnchorIndex = null }
-                                            )
-                                        },
+                                        .dragRangeSelect(galleryDrag),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
@@ -2145,9 +2156,31 @@ private fun PhotoEditorApp() {
                                 )
                             }
                         } else {
+                            val albumGridState = rememberLazyGridState()
+                            // 앨범 목록도 길게 눌러 드래그하면 지나간 앨범이 선택/해제된다.
+                            val albumDrag = remember { DragRangeGesture<String>() }
+                            albumDrag.items = { albums.map { it.relativePath } }
+                            albumDrag.selected = { selectedAlbumPaths.toList() }
+                            albumDrag.apply = { next ->
+                                selectedAlbumPaths.clear()
+                                selectedAlbumPaths.addAll(next)
+                            }
+                            albumDrag.indexAt = { position -> albumGridState.dragIndexOf(position) }
+                            albumDrag.onStart = { albumManagementMode = true }
+                            albumDrag.onFinish = {
+                                if (selectedAlbumPaths.isEmpty()) albumManagementMode = false
+                            }
+                            DragRangeAutoScroll(
+                                gesture = albumDrag,
+                                edgePx = with(density) { DRAG_AUTO_SCROLL_EDGE_DP.dp.toPx() },
+                                maxStepPx = with(density) { DRAG_AUTO_SCROLL_MAX_STEP_DP.dp.toPx() },
+                                bottomInsetPx = { 0f },
+                                scrollBy = { dy -> albumGridState.scrollBy(dy) }
+                            )
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(2),
-                                modifier = Modifier.fillMaxSize(),
+                                state = albumGridState,
+                                modifier = Modifier.fillMaxSize().dragRangeSelect(albumDrag),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -2161,19 +2194,15 @@ private fun PhotoEditorApp() {
                                         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                                             .background(if (isAlbumSelected) Color(0xFFEAF0FF) else Color.White)
                                             .pointerInput(album.relativePath, albumManagementMode) {
+                                                // 길게 누르기·드래그 선택은 그리드 전체 제스처가 맡는다.
                                                 detectTapGestures(
-                                                    onLongPress = {
-                                                        if (screen == "editAlbums" || screen == "uploadAlbums") {
-                                                            albumManagementMode = true
-                                                            if (album.relativePath !in selectedAlbumPaths) selectedAlbumPaths.add(album.relativePath)
-                                                        }
-                                                    },
                                                     onTap = {
                                                         if ((screen == "editAlbums" || screen == "uploadAlbums") && albumManagementMode) {
                                                             if (album.relativePath in selectedAlbumPaths) selectedAlbumPaths.remove(album.relativePath)
                                                             else selectedAlbumPaths.add(album.relativePath)
                                                             if (selectedAlbumPaths.isEmpty()) albumManagementMode = false
                                                         } else {
+                                                            albumSelectedUris.clear()
                                                             activeAlbum = album
                                                             screen = "albumPhotos"
                                                         }
@@ -2199,23 +2228,48 @@ private fun PhotoEditorApp() {
                                 Text("표시할 사진이 없어요.", color = Muted, fontSize = 14.sp)
                             }
                         } else {
+                            val albumGridState = rememberLazyGridState()
+                            // 일반 탭은 크게 보기, 선택 중 탭은 개별 토글,
+                            // 길게 누른 뒤 드래그하면 범위 연속 선택/해제한다.
+                            val albumPhotoDrag = remember { DragRangeGesture<Uri>() }
+                            albumPhotoDrag.items = { album.photos.map { it.uri } }
+                            albumPhotoDrag.selected = { albumSelectedUris.toList() }
+                            albumPhotoDrag.apply = { next ->
+                                albumSelectedUris.clear()
+                                albumSelectedUris.addAll(next)
+                            }
+                            albumPhotoDrag.indexAt = { position -> albumGridState.dragIndexOf(position) }
+                            DragRangeAutoScroll(
+                                gesture = albumPhotoDrag,
+                                edgePx = with(density) { DRAG_AUTO_SCROLL_EDGE_DP.dp.toPx() },
+                                maxStepPx = with(density) { DRAG_AUTO_SCROLL_MAX_STEP_DP.dp.toPx() },
+                                bottomInsetPx = { 0f },
+                                scrollBy = { dy -> albumGridState.scrollBy(dy) }
+                            )
                             Column(Modifier.fillMaxSize()) {
                                 Text(
-                                    "사진을 탭하면 크게 볼 수 있어요. 좌우로 넘겨 앨범 사진을 이어서 볼 수 있습니다.",
+                                    "사진을 탭하면 크게 볼 수 있어요. 길게 누른 채로 끌면 여러 장을 한 번에 선택할 수 있습니다.",
                                     color = Muted, fontSize = 12.sp,
                                     modifier = Modifier.padding(start = 2.dp, bottom = 8.dp)
                                 )
                                 LazyVerticalGrid(
                                     columns = GridCells.Fixed(3),
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    state = albumGridState,
+                                    modifier = Modifier.weight(1f).fillMaxWidth().dragRangeSelect(albumPhotoDrag),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     items(album.photos.size, key = { album.photos[it].uri.toString() }) { index ->
                                         val photo = album.photos[index]
-                                        PhotoThumbnail(photo, null) {
-                                            albumViewerStartIndex = index
-                                            showAlbumPhotoViewer = true
+                                        val number = albumSelectedUris.indexOf(photo.uri) + 1
+                                        PhotoThumbnail(photo, number.takeIf { it > 0 }) {
+                                            if (albumSelectedUris.isNotEmpty()) {
+                                                if (number > 0) albumSelectedUris.remove(photo.uri)
+                                                else albumSelectedUris.add(photo.uri)
+                                            } else {
+                                                albumViewerStartIndex = index
+                                                showAlbumPhotoViewer = true
+                                            }
                                         }
                                     }
                                 }
@@ -2297,6 +2351,23 @@ private fun PhotoEditorApp() {
                             }
                         } else {
                             val albumSelection = selectedTrashUris.filter { uri -> album.photos.any { it.uri == uri } }
+                            val trashAlbumGridState = rememberLazyGridState()
+                            // 3열 사진 그리드에서도 길게 눌러 끌면 범위 선택/해제 + 화면 끝 자동 스크롤.
+                            val trashAlbumDrag = remember { DragRangeGesture<Uri>() }
+                            trashAlbumDrag.items = { album.photos.map { it.uri } }
+                            trashAlbumDrag.selected = { album.photos.map { it.uri }.filter { uri -> uri in albumSelection } }
+                            trashAlbumDrag.apply = { next ->
+                                selectedTrashUris.clear()
+                                selectedTrashUris.addAll(next)
+                            }
+                            trashAlbumDrag.indexAt = { position -> trashAlbumGridState.dragIndexOf(position) }
+                            DragRangeAutoScroll(
+                                gesture = trashAlbumDrag,
+                                edgePx = with(density) { DRAG_AUTO_SCROLL_EDGE_DP.dp.toPx() },
+                                maxStepPx = with(density) { DRAG_AUTO_SCROLL_MAX_STEP_DP.dp.toPx() },
+                                bottomInsetPx = { if (albumSelection.isNotEmpty()) with(density) { 112.dp.toPx() } else 0f },
+                                scrollBy = { dy -> trashAlbumGridState.scrollBy(dy) }
+                            )
                             Box(Modifier.fillMaxSize()) {
                                 Column(Modifier.fillMaxSize()) {
                                     // 상단 요약 카드: 선택 중에는 선택한 항목 기준 바가 뜨므로
@@ -2324,7 +2395,8 @@ private fun PhotoEditorApp() {
                                     Spacer(Modifier.height(8.dp))
                                     LazyVerticalGrid(
                                         columns = GridCells.Fixed(3),
-                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        state = trashAlbumGridState,
+                                        modifier = Modifier.weight(1f).fillMaxWidth().dragRangeSelect(trashAlbumDrag),
                                         contentPadding = PaddingValues(bottom = if (albumSelection.isNotEmpty()) 112.dp else 8.dp),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -2790,6 +2862,27 @@ private fun PhotoEditorApp() {
     }
 }
 
+/** 휴지통 화면의 카드 한 칸. 앨범 카드는 사진 묶음 전체가 하나의 선택 단위다. */
+private sealed interface TrashGridCard {
+    /** LazyVerticalGrid 항목 키(드래그 히트 테스트에서 선택 단위를 찾는 데도 쓴다). */
+    val key: Any
+    /** 6열 그리드에서 차지하는 칸 수. */
+    val span: Int
+    val uris: List<Uri>
+
+    data class Album(val album: TrashAlbum, val wide: Boolean) : TrashGridCard {
+        override val key: Any get() = "album:${album.relativePath}"
+        override val span: Int get() = if (wide) 6 else 3
+        override val uris: List<Uri> get() = album.photos.map { it.uri }
+    }
+
+    data class Photo(val photo: TrashPhotoEntry) : TrashGridCard {
+        override val key: Any get() = "photo:${photo.uri}"
+        override val span: Int get() = 2
+        override val uris: List<Uri> get() = listOf(photo.uri)
+    }
+}
+
 @Composable
 private fun TrashScreenContent(
     allPhotos: List<TrashPhotoEntry>,
@@ -2807,6 +2900,7 @@ private fun TrashScreenContent(
     onOpenAlbum: (TrashAlbum) -> Unit
 ) {
     val selectionMode = selectedUris.isNotEmpty()
+    val density = androidx.compose.ui.platform.LocalDensity.current
 
     fun toggleUris(uris: List<Uri>) {
         val next = selectedUris.toMutableSet()
@@ -2828,13 +2922,75 @@ private fun TrashScreenContent(
                 Text("휴지통이 비어 있어요.", color = Muted, fontSize = 14.sp)
             }
         } else {
+            val showAlbums = selectedTab != "photos" && albums.isNotEmpty()
+            val showPhotos = selectedTab != "albums" && photos.isNotEmpty()
+            // 앨범 카드와 사진 카드를 화면에 보이는 순서대로 한 목록으로 만든다.
+            // 드래그 선택은 이 목록의 단위(앨범=사진 묶음, 사진=1장)를 범위로 잡는다.
+            val cards: List<TrashGridCard> = buildList {
+                if (showAlbums) {
+                    albums.forEachIndexed { index, album ->
+                        add(TrashGridCard.Album(album, wide = index == 0))
+                    }
+                }
+                if (showPhotos) photos.forEach { add(TrashGridCard.Photo(it)) }
+            }
+            val cardUris = cards.map { it.uris }
+            val cardIndexByKey = cards.withIndex().associate { it.value.key to it.index }
+
+            val trashGridState = rememberLazyGridState()
+            val trashDrag = remember { DragRangeGesture<Int>() }
+            trashDrag.items = { cardUris.indices.toList() }
+            trashDrag.selected = {
+                cardUris.indices.filter { index ->
+                    val uris = cardUris[index]
+                    uris.isNotEmpty() && uris.all { it in selectedUris }
+                }
+            }
+            trashDrag.apply = { indices ->
+                onSelectionChange(indices.flatMap { cardUris.getOrNull(it).orEmpty() }.toSet())
+            }
+            trashDrag.indexAt = { position ->
+                val visibleItems = trashGridState.layoutInfo.visibleItemsInfo
+                // 탭·필터 같은 머리말 줄에서 길게 누르면 엉뚱한 카드가 선택되지 않도록 비운다.
+                val onHeader = visibleItems.any { item ->
+                    item.key !in cardIndexByKey &&
+                            position.x >= item.offset.x && position.x < item.offset.x + item.size.width &&
+                            position.y >= item.offset.y && position.y < item.offset.y + item.size.height
+                }
+                if (onHeader) {
+                    null
+                } else {
+                    val bounds = visibleItems.mapNotNull { item ->
+                        val cardIndex = cardIndexByKey[item.key] ?: return@mapNotNull null
+                        DragItemBounds(
+                            index = cardIndex,
+                            left = item.offset.x.toFloat(),
+                            top = item.offset.y.toFloat(),
+                            width = item.size.width.toFloat(),
+                            height = item.size.height.toFloat()
+                        )
+                    }
+                    dragIndexAt(bounds, position)
+                }
+            }
+            DragRangeAutoScroll(
+                gesture = trashDrag,
+                edgePx = with(density) { DRAG_AUTO_SCROLL_EDGE_DP.dp.toPx() },
+                maxStepPx = with(density) { DRAG_AUTO_SCROLL_MAX_STEP_DP.dp.toPx() },
+                bottomInsetPx = { if (selectionMode) with(density) { 112.dp.toPx() } else 0f },
+                scrollBy = { dy -> trashGridState.scrollBy(dy) }
+            )
+
             Box(Modifier.fillMaxSize()) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = if (selectionMode) 112.dp else 16.dp)
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(6),
+                    state = trashGridState,
+                    modifier = Modifier.fillMaxSize().dragRangeSelect(trashDrag),
+                    contentPadding = PaddingValues(bottom = if (selectionMode) 112.dp else 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    item {
+                    item(key = "trash-tabs", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(6) }) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TrashFilterTab("전체", selectedTab == "all", Modifier.weight(1f)) { onTabChange("all") }
                             TrashFilterTab("앨범", selectedTab == "albums", Modifier.weight(1f)) { onTabChange("albums") }
@@ -2842,7 +2998,7 @@ private fun TrashScreenContent(
                         }
                     }
                     if (selectedTab != "all") {
-                        item {
+                        item(key = "trash-filters", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(6) }) {
                             // 짧은 라벨과 아이콘으로 정리해 작은 화면에서도 한 줄에 유지한다.
                             val filters: List<Triple<String, String, String?>> = if (selectedTab == "albums") {
                                 listOf(
@@ -2868,60 +3024,51 @@ private fun TrashScreenContent(
                         }
                     }
 
-                    // 본문 섬션 제목("앨범 N개" / "사진 N장") 없이 카드와 그리드가 바로 이어진다.
+                    // 본문 섹션 제목("앨범 N개" / "사진 N장") 없이 카드와 그리드가 바로 이어진다.
                     // 빈 안내는 해당 탭을 직접 골랐을 때만 보여 준다.
                     if (selectedTab == "albums" && albums.isEmpty()) {
-                        item { Text("휴지통에 보관된 앨범이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
+                        item(key = "trash-empty-albums", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(6) }) {
+                            Text("휴지통에 보관된 앨범이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                        }
                     }
-                    if (selectedTab != "photos" && albums.isNotEmpty()) {
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                    items(
+                        count = cards.size,
+                        key = { cards[it].key },
+                        span = { index -> androidx.compose.foundation.lazy.grid.GridItemSpan(cards[index].span) }
+                    ) { index ->
+                        when (val card = cards[index]) {
+                            is TrashGridCard.Album -> {
+                                val album = card.album
                                 TrashAlbumCard(
-                                    albums.first(), Modifier.fillMaxWidth(), wide = true,
-                                    selected = albums.first().photos.all { it.uri in selectedUris },
-                                    onSelect = { toggleUris(albums.first().photos.map { it.uri }) },
+                                    album, Modifier.fillMaxWidth(), wide = card.wide,
+                                    selected = album.photos.all { it.uri in selectedUris },
+                                    onSelect = { toggleUris(album.photos.map { it.uri }) },
                                     onOpen = {
-                                        if (selectionMode) toggleUris(albums.first().photos.map { it.uri })
-                                        else onOpenAlbum(albums.first())
+                                        if (selectionMode) toggleUris(album.photos.map { it.uri })
+                                        else onOpenAlbum(album)
                                     }
                                 )
-                                albums.drop(1).chunked(2).forEach { pair ->
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        pair.forEach { album ->
-                                            TrashAlbumCard(
-                                                album, Modifier.weight(1f), wide = false,
-                                                selected = album.photos.all { it.uri in selectedUris },
-                                                onSelect = { toggleUris(album.photos.map { it.uri }) },
-                                                onOpen = {
-                                                    if (selectionMode) toggleUris(album.photos.map { it.uri })
-                                                    else onOpenAlbum(album)
-                                                }
-                                            )
-                                        }
-                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                            is TrashGridCard.Photo -> {
+                                val photo = card.photo
+                                TrashPhotoCard(
+                                    photo, Modifier.fillMaxWidth(),
+                                    selected = photo.uri in selectedUris,
+                                    selectionMode = selectionMode,
+                                    onSelect = { toggleUris(listOf(photo.uri)) },
+                                    onOpen = {
+                                        if (selectionMode) toggleUris(listOf(photo.uri))
+                                        else onOpenPhoto(photo)
                                     }
-                                }
+                                )
                             }
                         }
                     }
 
                     if (selectedTab == "photos" && photos.isEmpty()) {
-                        item { Text("휴지통에 보관된 사진이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
-                    }
-                    if (selectedTab != "albums" && photos.isNotEmpty()) {
-                        items(photos.chunked(3)) { rowPhotos ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                rowPhotos.forEach { photo ->
-                                    TrashPhotoCard(
-                                        photo, Modifier.weight(1f),
-                                        selected = photo.uri in selectedUris,
-                                        selectionMode = selectionMode,
-                                        onSelect = { toggleUris(listOf(photo.uri)) },
-                                        onOpen = { onOpenPhoto(photo) }
-                                    )
-                                }
-                                repeat(3 - rowPhotos.size) { Spacer(Modifier.weight(1f)) }
-                            }
+                        item(key = "trash-empty-photos", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(6) }) {
+                            Text("휴지통에 보관된 사진이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
                         }
                     }
                 }
@@ -3319,7 +3466,8 @@ private fun TrashAlbumCard(
         modifier.clip(RoundedCornerShape(14.dp))
             .background(Color.White)
             .then(if (selected) Modifier.border(2.dp, Color(0xFF3478D4), RoundedCornerShape(14.dp)) else Modifier)
-            .combinedClickable(onClick = onOpen, onLongClick = onSelect)
+            // 길게 누르기·드래그 선택은 휴지통 목록 전체의 제스처가 맡는다.
+            .combinedClickable(onClick = onOpen, onLongClick = null)
             .padding(9.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -3358,6 +3506,8 @@ private fun TrashPhotoCard(
     selected: Boolean = false,
     selectionMode: Boolean = false,
     onSelect: () -> Unit = {},
+    // 길게 누르기는 목록 전체의 드래그 선택 제스처가 맡는다(여기서 또 토글하면 두 번 뒤집힌다).
+    onLongSelect: (() -> Unit)? = null,
     onOpen: () -> Unit
 ) {
     Column(
@@ -3366,7 +3516,7 @@ private fun TrashPhotoCard(
             .then(if (selected) Modifier.border(2.dp, Color(0xFF3478D4), RoundedCornerShape(10.dp)) else Modifier)
             .combinedClickable(
                 onClick = { if (selectionMode) onSelect() else onOpen() },
-                onLongClick = onSelect
+                onLongClick = onLongSelect
             )
             .padding(4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)

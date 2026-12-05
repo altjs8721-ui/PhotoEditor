@@ -73,6 +73,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -140,6 +142,7 @@ import kotlin.math.pow
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlinx.coroutines.withContext
+import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -149,12 +152,18 @@ import java.time.YearMonth
 import java.time.ZoneId
 import androidx.exifinterface.media.ExifInterface
 
-private val Ink = Color(0xFF343A40)
-private val Muted = Color(0xFF777F89)
-private val Accent = Color(0xFF5578E8)
-private val CanvasColor = Color(0xFFF7F8FA)
+// 앱 전체 팔레트는 AppColors.kt(Ink·Muted·Accent·CanvasColor·SurfaceWarm·LineWarm…)에 있다.
 
-private data class PhotoEntry(val uri: Uri, val name: String, val date: Long, val relativePath: String = "", val dateTaken: Long = 0L)
+private data class PhotoEntry(
+    val uri: Uri,
+    val name: String,
+    val date: Long,
+    val relativePath: String = "",
+    val dateTaken: Long = 0L,
+    // 벤토 그리드가 사진의 실제 비율로 칸 높이를 정할 때 쓴다. MediaStore WIDTH/HEIGHT(값이 없으면 0).
+    val width: Int = 0,
+    val height: Int = 0
+)
 
 private data class GalleryDateFilter(
     val startDate: LocalDate? = null,
@@ -459,14 +468,18 @@ private suspend fun queryDevicePhotos(context: android.content.Context): List<Ph
                 MediaStore.Images.Media.DISPLAY_NAME,
                 MediaStore.Images.Media.DATE_ADDED,
                 MediaStore.Images.Media.DATE_TAKEN,
-                MediaStore.Images.Media.RELATIVE_PATH
+                MediaStore.Images.Media.RELATIVE_PATH,
+                MediaStore.Images.Media.WIDTH,
+                MediaStore.Images.Media.HEIGHT
             )
         } else {
             arrayOf(
                 MediaStore.Images.Media._ID,
                 MediaStore.Images.Media.DISPLAY_NAME,
                 MediaStore.Images.Media.DATE_ADDED,
-                MediaStore.Images.Media.DATE_TAKEN
+                MediaStore.Images.Media.DATE_TAKEN,
+                MediaStore.Images.Media.WIDTH,
+                MediaStore.Images.Media.HEIGHT
             )
         }
         val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
@@ -476,17 +489,21 @@ private suspend fun queryDevicePhotos(context: android.content.Context): List<Ph
             val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
             val takenColumn = cursor.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
             val pathColumn = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+            val widthColumn = cursor.getColumnIndex(MediaStore.Images.Media.WIDTH)
+            val heightColumn = cursor.getColumnIndex(MediaStore.Images.Media.HEIGHT)
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idColumn)
                 val name = cursor.getString(nameColumn) ?: "사진"
                 val addedDate = cursor.getLong(dateColumn) * 1000L
                 val dateTaken = if (takenColumn >= 0 && !cursor.isNull(takenColumn)) cursor.getLong(takenColumn) else 0L
                 val date = dateTaken.takeIf { it > 0L } ?: addedDate
+                val width = if (widthColumn >= 0 && !cursor.isNull(widthColumn)) cursor.getInt(widthColumn) else 0
+                val height = if (heightColumn >= 0 && !cursor.isNull(heightColumn)) cursor.getInt(heightColumn) else 0
                 val uri = ContentUris.withAppendedId(collection, id)
                 val relativePath = if (pathColumn >= 0 && !cursor.isNull(pathColumn)) cursor.getString(pathColumn).orEmpty() else ""
                 // 편집 앨범 목록에서도 사용해야 하므로 앱 전용 사진도 조회 결과에 포함한다.
                 // 일반 갤러리 화면에서만 별도로 제외한다.
-                result.add(PhotoEntry(uri, name, date, relativePath, dateTaken))
+                result.add(PhotoEntry(uri, name, date, relativePath, dateTaken, width, height))
             }
         }
         result
@@ -545,7 +562,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            PhotoEditorTheme(darkTheme = false, dynamicColor = false) {
+            PhotoEditorTheme(darkTheme = false) {
                 PhotoEditorApp()
             }
         }
@@ -904,7 +921,8 @@ private fun PhotoEditorApp() {
     var loading by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var pullDistance by remember { mutableFloatStateOf(0f) }
-    val gridState = rememberLazyGridState()
+    // 에디토리얼 벤토 그리드는 밴드(가로 한 줄) 단위 LazyColumn으로 그린다.
+    val galleryListState = rememberLazyListState()
     val density = LocalDensity.current
     val refreshThreshold = with(density) { 72.dp.toPx() }
     // Declare permission state before the nested-scroll connection captures it.
@@ -914,7 +932,7 @@ private fun PhotoEditorApp() {
     val pullRefreshConnection = remember(hasGalleryAccess, refreshing, refreshThreshold) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (hasGalleryAccess && !refreshing && gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 && available.y > 0f) {
+                if (hasGalleryAccess && !refreshing && galleryListState.firstVisibleItemIndex == 0 && galleryListState.firstVisibleItemScrollOffset == 0 && available.y > 0f) {
                     pullDistance = (pullDistance + available.y).coerceAtMost(refreshThreshold * 1.5f)
                 }
                 return Offset.Zero
@@ -1930,7 +1948,7 @@ private fun PhotoEditorApp() {
         val latestGalleryPhotos = rememberUpdatedState(visibleGalleryPhotos)
         LaunchedEffect(galleryDateFilter) {
             selected.clear()
-            gridState.scrollToItem(0)
+            galleryListState.scrollToItem(0)
         }
         // 폴더 선택 목록은 상위 폴더를 쪼개 나열하지 않고, 사진이 실제로 있는 말단 경로만 보여 준다.
         val galleryFolderCounts = currentDevicePhotos
@@ -2075,13 +2093,13 @@ private fun PhotoEditorApp() {
                                 }
                             }
                         }
-                        Box(Modifier.width(1.dp).height(18.dp).background(Color(0xFFE8EAF0)))
+                        Box(Modifier.width(1.dp).height(18.dp).background(LineWarm))
                         SlimBarButton(
                             "merge",
                             "병합",
                             enabled = selectedAlbumPaths.size >= 2
                         ) { openMergeAlbumsDialog() }
-                        Box(Modifier.width(1.dp).height(18.dp).background(Color(0xFFE8EAF0)))
+                        Box(Modifier.width(1.dp).height(18.dp).background(LineWarm))
                         SlimBarButton(
                             "scaling",
                             "용량",
@@ -2093,10 +2111,15 @@ private fun PhotoEditorApp() {
                 }
             }
         ) { padding ->
+            // 에디토리얼 화면(갤러리·앨범 사진)은 공통 제목 줄 대신 화면 안에서
+            // 큰 제목 + 작은 날짜 라벨 헤더를 그리고, 좌우 여백도 조금 더 넉넉히 쓴다.
+            val editorialScreen = screen == "gallery" || screen == "albumPhotos"
             Column(
                 Modifier.fillMaxSize().padding(padding)
-                    .padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 12.dp)
+                    .padding(horizontal = if (editorialScreen) 20.dp else 16.dp)
+                    .padding(top = 12.dp, bottom = 12.dp)
             ) {
+                if (!editorialScreen) {
                 Row(
                     Modifier.fillMaxWidth().height(44.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -2118,8 +2141,7 @@ private fun PhotoEditorApp() {
                             "restoredPreview" -> "복원된 항목"
                             else -> "PhotoEditor"
                         },
-                        color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold,
-                        modifier = if (screen == "gallery") Modifier.weight(1f) else Modifier
+                        color = Ink, fontSize = 23.sp, fontWeight = FontWeight.Bold
                     )
                     if (screen == "trash" || screen == "trashAlbumPhotos") {
                         Spacer(Modifier.weight(1f))
@@ -2157,7 +2179,7 @@ private fun PhotoEditorApp() {
                                 expanded = showAlbumOverflowMenu,
                                 onDismissRequest = { showAlbumOverflowMenu = false },
                                 shape = RoundedCornerShape(16.dp),
-                                containerColor = Color.White
+                                containerColor = SurfaceWarm
                             ) {
                                 ALBUM_OVERFLOW_ORDER.forEach { action ->
                                     // 앨범 관리(백업·용량·이름·병합)와 파일·앨범 삭제를 구분선으로 나눈다.
@@ -2165,7 +2187,7 @@ private fun PhotoEditorApp() {
                                         HorizontalDivider(
                                             modifier = Modifier.padding(vertical = 4.dp),
                                             thickness = 1.dp,
-                                            color = Color(0xFFE8EAF0)
+                                            color = LineWarm
                                         )
                                     }
                                     val enabled = isAlbumOverflowActionEnabled(action, selectedAlbumPaths.size)
@@ -2221,12 +2243,6 @@ private fun PhotoEditorApp() {
                             }
                         }
                     }
-                    if (screen == "gallery") {
-                        Box(Modifier.size(44.dp).clip(CircleShape).clickable { showGalleryCalendar = true }
-                            .semantics { contentDescription = "날짜 조회" }, contentAlignment = Alignment.Center) {
-                            LucideIcon("calendar-days", Modifier.size(24.dp))
-                        }
-                    }
                     if (screen == "home") {
                         Spacer(Modifier.weight(1f))
                         Box(Modifier.size(44.dp).clickable { requestAllFilesAccess() }
@@ -2246,11 +2262,12 @@ private fun PhotoEditorApp() {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                }
 
                 when (screen) {
                     "settings" -> {
                         Column(Modifier.fillMaxSize()) {
-                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE5E8EC)))
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(LineWarm))
                             Row(Modifier.fillMaxWidth().clickable { screen = "visibleFolders" }.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2261,7 +2278,7 @@ private fun PhotoEditorApp() {
                     }
                     "visibleFolders" -> {
                         Column(Modifier.fillMaxSize()) {
-                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE5E8EC)))
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(LineWarm))
                             Text(
                                 "선택한 폴더의 사진만 갤러리 사진 보기에 표시됩니다.",
                                 color = Muted, fontSize = 13.sp,
@@ -2292,7 +2309,7 @@ private fun PhotoEditorApp() {
                                             Text("${galleryFolderCounts[folder] ?: 0}장", color = Muted, fontSize = 13.sp)
                                             Checkbox(checked = checked, onCheckedChange = null)
                                         }
-                                        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE5E8EC)))
+                                        Box(Modifier.fillMaxWidth().height(1.dp).background(LineWarm))
                                     }
                                 }
                             }
@@ -2305,7 +2322,7 @@ private fun PhotoEditorApp() {
                             Box(
                                 Modifier.weight(1.7f).fillMaxWidth()
                                     .clip(RoundedCornerShape(18.dp))
-                                    .background(Color.White)
+                                    .background(SurfaceWarm)
                                     .clickable { screen = "gallery" }
                                     .padding(18.dp)
                             ) {
@@ -2349,7 +2366,7 @@ private fun PhotoEditorApp() {
                                 Box(
                                     Modifier.weight(1f).fillMaxHeight()
                                         .clip(RoundedCornerShape(18.dp))
-                                        .background(Color.White)
+                                        .background(SurfaceWarm)
                                         .clickable { screen = "editAlbums" }
                                         .padding(12.dp)
                                 ) {
@@ -2362,7 +2379,7 @@ private fun PhotoEditorApp() {
                                 Box(
                                     Modifier.weight(1f).fillMaxHeight()
                                         .clip(RoundedCornerShape(18.dp))
-                                        .background(Color.White)
+                                        .background(SurfaceWarm)
                                         .clickable { screen = "uploadAlbums" }
                                         .padding(12.dp)
                                 ) {
@@ -2408,52 +2425,87 @@ private fun PhotoEditorApp() {
                                 }
                             }
                         } else {
-                            Column(Modifier.fillMaxSize()) {
-                                if (galleryDateFilter != null) {
-                                    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(galleryDateFilter!!.description(), color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                                        TextButton(onClick = { galleryDateFilter = null }) { Text("필터 해제") }
-                                    }
+                            // 에디토리얼 헤더 + 비대칭 벤토 그리드.
+                            // 폭을 먼저 재서 4열 벤토 배치(plan)를 만들고, 그 배치의 실제 칸 사각형으로
+                            // 드래그 hit-test를 한다.
+                            BoxWithConstraints(Modifier.fillMaxSize()) {
+                                val gridWidthDp = maxWidth.value
+                                val galleryPlan = remember(visibleGalleryPhotos, gridWidthDp) {
+                                    planBentoBands(
+                                        visibleGalleryPhotos.map { bentoAspect(it.width, it.height) },
+                                        gridWidthDp
+                                    )
                                 }
-                                // 길게 누른 뒤 드래그하면 지나간 사진이 선택/해제되고,
-                                // 손가락이 위·아래 가장자리에 머물면 그리드가 스스로 스크롤된다.
-                                val galleryDrag = remember { DragRangeGesture<Uri>() }
-                                galleryDrag.items = { latestGalleryPhotos.value.map { it.uri } }
-                                galleryDrag.selected = { selected.toList() }
-                                galleryDrag.apply = { next ->
-                                    selected.clear()
-                                    selected.addAll(next)
-                                }
-                                galleryDrag.indexAt = { position -> gridState.dragIndexOf(position) }
-                                DragRangeAutoScroll(
-                                    gesture = galleryDrag,
-                                    edgePx = with(density) { DRAG_AUTO_SCROLL_EDGE_DP.dp.toPx() },
-                                    maxStepPx = with(density) { DRAG_AUTO_SCROLL_MAX_STEP_DP.dp.toPx() },
-                                    bottomInsetPx = { 0f },
-                                    scrollBy = { dy -> gridState.scrollBy(dy) }
-                                )
-                                LazyVerticalGrid(
-                                    columns = GridCells.Fixed(3),
-                                    state = gridState,
-                                    modifier = Modifier
-                                        .weight(1f).fillMaxWidth()
-                                        .nestedScroll(pullRefreshConnection)
-                                        .dragRangeSelect(galleryDrag),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    items(visibleGalleryPhotos, key = { it.uri.toString() }) { photo ->
-                                        val number = selected.indexOf(photo.uri) + 1
-                                        PhotoThumbnail(photo, number.takeIf { it > 0 }) {
-                                            if (number > 0) selected.remove(photo.uri) else selected.add(photo.uri)
+                                Column(Modifier.fillMaxSize()) {
+                                    EditorialHeader(
+                                        title = "갤러리",
+                                        subtitle = editorialDateLabel(visibleGalleryPhotos)
+                                    ) {
+                                        Box(
+                                            Modifier.size(44.dp).clip(CircleShape)
+                                                .clickable { showGalleryCalendar = true }
+                                                .semantics { contentDescription = "날짜 조회" },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            LucideIcon("calendar-days", Modifier.size(23.dp), color = Ink)
+                                        }
+                                        if (galleryDateFilter != null) {
+                                            TextButton(onClick = { galleryDateFilter = null }) {
+                                                Text(
+                                                    "해제",
+                                                    color = Muted,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Normal
+                                                )
+                                            }
                                         }
                                     }
+                                    // 길게 누른 뒤 드래그하면 지나간 사진이 선택/해제되고,
+                                    // 손가락이 위·아래 가장자리에 머물면 그리드가 스스로 스크롤된다.
+                                    val galleryDrag = remember { DragRangeGesture<Uri>() }
+                                    galleryDrag.items = { latestGalleryPhotos.value.map { it.uri } }
+                                    galleryDrag.selected = { selected.toList() }
+                                    galleryDrag.apply = { next ->
+                                        selected.clear()
+                                        selected.addAll(next)
+                                    }
+                                    // 고정 열 수식 대신 벤토 칸의 실제 경계로 히트 테스트한다.
+                                    galleryDrag.indexAt = { position ->
+                                        dragIndexAt(
+                                            bentoItemBounds(
+                                                galleryPlan,
+                                                galleryListState.visibleBentoBands(),
+                                                density.density
+                                            ),
+                                            position
+                                        )
+                                    }
+                                    DragRangeAutoScroll(
+                                        gesture = galleryDrag,
+                                        edgePx = with(density) { DRAG_AUTO_SCROLL_EDGE_DP.dp.toPx() },
+                                        maxStepPx = with(density) { DRAG_AUTO_SCROLL_MAX_STEP_DP.dp.toPx() },
+                                        bottomInsetPx = { 0f },
+                                        scrollBy = { dy -> galleryListState.scrollBy(dy) }
+                                    )
+                                    BentoPhotoGrid(
+                                        photos = visibleGalleryPhotos,
+                                        plan = galleryPlan,
+                                        bandState = galleryListState,
+                                        selected = selected,
+                                        onPhotoTap = { index ->
+                                            val uri = visibleGalleryPhotos[index].uri
+                                            if (selected.contains(uri)) selected.remove(uri) else selected.add(uri)
+                                        },
+                                        modifier = Modifier.weight(1f).fillMaxWidth()
+                                            .nestedScroll(pullRefreshConnection)
+                                            .dragRangeSelect(galleryDrag)
+                                    )
                                 }
                             }
                         }
                         if (refreshing || pullDistance > 0f) {
                             Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.TopCenter) {
-                                Box(Modifier.size(36.dp).background(Color.White, CircleShape), contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(36.dp).background(SurfaceWarm, CircleShape), contentAlignment = Alignment.Center) {
                                     CircularProgressIndicator(Modifier.size(22.dp), color = Accent, strokeWidth = 2.dp)
                                 }
                             }
@@ -2506,7 +2558,7 @@ private fun PhotoEditorApp() {
                                     val isAlbumSelected = album.relativePath in selectedAlbumPaths
                                     Column(
                                         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                                            .background(if (isAlbumSelected) Color(0xFFEAF0FF) else Color.White)
+                                            .background(if (isAlbumSelected) AccentSoft else SurfaceWarm)
                                             .pointerInput(album.relativePath, albumManagementMode) {
                                                 // 길게 누르기·드래그 선택은 그리드 전체 제스처가 맡는다.
                                                 detectTapGestures(
@@ -2551,41 +2603,55 @@ private fun PhotoEditorApp() {
                                 Text("표시할 사진이 없어요.", color = Muted, fontSize = 14.sp)
                             }
                         } else {
-                            val albumGridState = rememberLazyGridState()
-                            // 일반 탭은 크게 보기, 선택 중 탭은 개별 토글,
-                            // 길게 누른 뒤 드래그하면 범위 연속 선택/해제한다.
-                            val albumPhotoDrag = remember { DragRangeGesture<Uri>() }
-                            albumPhotoDrag.items = { album.photos.map { it.uri } }
-                            albumPhotoDrag.selected = { albumSelectedUris.toList() }
-                            albumPhotoDrag.apply = { next ->
-                                albumSelectedUris.clear()
-                                albumSelectedUris.addAll(next)
-                            }
-                            albumPhotoDrag.indexAt = { position -> albumGridState.dragIndexOf(position) }
-                            DragRangeAutoScroll(
-                                gesture = albumPhotoDrag,
-                                edgePx = with(density) { DRAG_AUTO_SCROLL_EDGE_DP.dp.toPx() },
-                                maxStepPx = with(density) { DRAG_AUTO_SCROLL_MAX_STEP_DP.dp.toPx() },
-                                bottomInsetPx = { 0f },
-                                scrollBy = { dy -> albumGridState.scrollBy(dy) }
-                            )
-                            Column(Modifier.fillMaxSize()) {
-                                Text(
-                                    "사진을 탭하면 크게 볼 수 있어요. 길게 누른 채로 끌면 여러 장을 한 번에 선택할 수 있습니다.",
-                                    color = Muted, fontSize = 12.sp,
-                                    modifier = Modifier.padding(start = 2.dp, bottom = 8.dp)
-                                )
-                                LazyVerticalGrid(
-                                    columns = GridCells.Fixed(3),
-                                    state = albumGridState,
-                                    modifier = Modifier.weight(1f).fillMaxWidth().dragRangeSelect(albumPhotoDrag),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    items(album.photos.size, key = { album.photos[it].uri.toString() }) { index ->
-                                        val photo = album.photos[index]
-                                        val number = albumSelectedUris.indexOf(photo.uri) + 1
-                                        PhotoThumbnail(photo, number.takeIf { it > 0 }) {
+                            // 에디토리얼 헤더(앨범명 크게 + 촬영일 범위 작게) + 비대칭 벤토 그리드.
+                            val albumBandState = rememberLazyListState()
+                            BoxWithConstraints(Modifier.fillMaxSize()) {
+                                val albumWidthDp = maxWidth.value
+                                val albumPlan = remember(album.relativePath, album.photos, albumWidthDp) {
+                                    planBentoBands(
+                                        album.photos.map { bentoAspect(it.width, it.height) },
+                                        albumWidthDp
+                                    )
+                                }
+                                Column(Modifier.fillMaxSize()) {
+                                    EditorialHeader(
+                                        title = album.name,
+                                        subtitle = editorialDateLabel(album.photos)
+                                    )
+                                    // 일반 탭은 크게 보기, 선택 중 탭은 개별 토글,
+                                    // 길게 누른 뒤 드래그하면 범위 연속 선택/해제한다.
+                                    val albumPhotoDrag = remember { DragRangeGesture<Uri>() }
+                                    albumPhotoDrag.items = { album.photos.map { it.uri } }
+                                    albumPhotoDrag.selected = { albumSelectedUris.toList() }
+                                    albumPhotoDrag.apply = { next ->
+                                        albumSelectedUris.clear()
+                                        albumSelectedUris.addAll(next)
+                                    }
+                                    albumPhotoDrag.indexAt = { position ->
+                                        dragIndexAt(
+                                            bentoItemBounds(
+                                                albumPlan,
+                                                albumBandState.visibleBentoBands(),
+                                                density.density
+                                            ),
+                                            position
+                                        )
+                                    }
+                                    DragRangeAutoScroll(
+                                        gesture = albumPhotoDrag,
+                                        edgePx = with(density) { DRAG_AUTO_SCROLL_EDGE_DP.dp.toPx() },
+                                        maxStepPx = with(density) { DRAG_AUTO_SCROLL_MAX_STEP_DP.dp.toPx() },
+                                        bottomInsetPx = { 0f },
+                                        scrollBy = { dy -> albumBandState.scrollBy(dy) }
+                                    )
+                                    BentoPhotoGrid(
+                                        photos = album.photos,
+                                        plan = albumPlan,
+                                        bandState = albumBandState,
+                                        selected = albumSelectedUris,
+                                        onPhotoTap = { index ->
+                                            val photo = album.photos[index]
+                                            val number = albumSelectedUris.indexOf(photo.uri) + 1
                                             if (albumSelectedUris.isNotEmpty()) {
                                                 if (number > 0) albumSelectedUris.remove(photo.uri)
                                                 else albumSelectedUris.add(photo.uri)
@@ -2593,8 +2659,10 @@ private fun PhotoEditorApp() {
                                                 albumViewerStartIndex = index
                                                 showAlbumPhotoViewer = true
                                             }
-                                        }
-                                    }
+                                        },
+                                        modifier = Modifier.weight(1f).fillMaxWidth()
+                                            .dragRangeSelect(albumPhotoDrag)
+                                    )
                                 }
                             }
                         }
@@ -2698,8 +2766,8 @@ private fun PhotoEditorApp() {
                                     Row(
                                         Modifier.fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(Color.White)
-                                            .border(1.dp, Color(0xFFE8EAF0), RoundedCornerShape(12.dp))
+                                            .background(SurfaceWarm)
+                                            .border(1.dp, LineWarm, RoundedCornerShape(12.dp))
                                             .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -3496,7 +3564,7 @@ private fun RestoredPreviewContent(
         Row(
             Modifier.fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color.White)
+                .background(SurfaceWarm)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -3564,13 +3632,13 @@ private fun RestoredPreviewContent(
 private fun RestoredLocationHeader(location: RestoredLocation, onOpen: () -> Unit) {
     val kind = restoredLocationKind(location.relativePath)
     val badgeBackground = when (kind) {
-        "crop" -> Color(0xFFEAF1FF)
-        "expand" -> Color(0xFFF0EAFF)
-        else -> Color(0xFFF1F2F2)
+        "crop" -> AccentSoft
+        "expand" -> AccentSoft
+        else -> LineWarm
     }
     val badgeContent = when (kind) {
-        "crop" -> Color(0xFF3478D4)
-        "expand" -> Color(0xFF7A5AF8)
+        "crop" -> Accent
+        "expand" -> Brass
         else -> Muted
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -3605,9 +3673,9 @@ private fun RestoredLocationHeader(location: RestoredLocation, onOpen: () -> Uni
         ) {
             Text(
                 if (location.isGallery) "갤러리 열기" else "앨범 열기",
-                color = Color(0xFF3478D4), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1
+                color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1
             )
-            LucideIcon("chevron-right", Modifier.size(13.dp), color = Color(0xFF3478D4), strokeWidth = 2.4f)
+            LucideIcon("chevron-right", Modifier.size(13.dp), color = Accent, strokeWidth = 2.4f)
         }
     }
 }
@@ -3619,7 +3687,7 @@ private fun RestoredPhotoTile(
     onClick: () -> Unit
 ) {
     Column(
-        modifier.clip(RoundedCornerShape(10.dp)).background(Color.White)
+        modifier.clip(RoundedCornerShape(10.dp)).background(SurfaceWarm)
             .clickable(onClick = onClick)
             .padding(4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -3653,8 +3721,8 @@ private fun SlimSelectionBar(
     ) {
         Surface(
             shape = RoundedCornerShape(50),
-            color = Color.White,
-            border = BorderStroke(1.dp, Color(0xFFE8EAF0)),
+            color = SurfaceWarm,
+            border = BorderStroke(1.dp, LineWarm),
             shadowElevation = 2.dp
         ) {
             Text(
@@ -3673,8 +3741,8 @@ private fun SlimSelectionBar(
             Surface(
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(18.dp),
-                color = Color.White,
-                border = BorderStroke(1.dp, Color(0xFFE8EAF0)),
+                color = SurfaceWarm,
+                border = BorderStroke(1.dp, LineWarm),
                 shadowElevation = 6.dp
             ) {
                 Row(
@@ -3712,7 +3780,7 @@ private fun SlimBarButton(
     val background = when {
         !enabled -> Color.Transparent
         filled -> Accent
-        accent -> Color(0xFFEAF1FF)
+        accent -> AccentSoft
         else -> Color.Transparent
     }
     Row(
@@ -3782,7 +3850,7 @@ private fun MergeSuggestionChips(
                 maxLines = 1,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(if (included) Color(0xFFEAF1FF) else Color(0xFFF2F4F8))
+                    .background(if (included) AccentSoft else SurfaceMuted)
                     .clickable { onToggle(token) }
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             )
@@ -3800,7 +3868,7 @@ private fun TrashFilterTab(
 ) {
     Row(
         modifier.clip(RoundedCornerShape(12.dp))
-            .background(if (selected) Color(0xFFEAF0FF) else Color.White)
+            .background(if (selected) AccentSoft else SurfaceWarm)
             .border(if (selected) 1.dp else 0.dp, if (selected) Accent else Color.Transparent, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick).padding(vertical = 10.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -3826,8 +3894,8 @@ private fun TrashAlbumCard(
 ) {
     Column(
         modifier.clip(RoundedCornerShape(14.dp))
-            .background(Color.White)
-            .then(if (selected) Modifier.border(2.dp, Color(0xFF3478D4), RoundedCornerShape(14.dp)) else Modifier)
+            .background(SurfaceWarm)
+            .then(if (selected) Modifier.border(2.dp, Accent, RoundedCornerShape(14.dp)) else Modifier)
             // 길게 누르기·드래그 선택은 휴지통 목록 전체의 제스처가 맡는다.
             .combinedClickable(onClick = onOpen, onLongClick = null)
             .padding(9.dp),
@@ -3874,8 +3942,8 @@ private fun TrashPhotoCard(
 ) {
     Column(
         modifier.clip(RoundedCornerShape(10.dp))
-            .background(Color.White)
-            .then(if (selected) Modifier.border(2.dp, Color(0xFF3478D4), RoundedCornerShape(10.dp)) else Modifier)
+            .background(SurfaceWarm)
+            .then(if (selected) Modifier.border(2.dp, Accent, RoundedCornerShape(10.dp)) else Modifier)
             .combinedClickable(
                 onClick = { if (selectionMode) onSelect() else onOpen() },
                 onLongClick = onLongSelect
@@ -3922,7 +3990,7 @@ private fun TrashPreviewImage(
     LaunchedEffect(photo?.uri) {
         bitmap = photo?.let { withContext(Dispatchers.IO) { decodeTrashPreview(context, it.uri, 420) } }
     }
-    Box(modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFFE5E8EC))) {
+    Box(modifier.clip(RoundedCornerShape(8.dp)).background(LineWarm)) {
         bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = contentScale) }
     }
 }
@@ -3949,7 +4017,7 @@ private fun TrashSelectionCheck(
 ) {
     Box(
         modifier.size(24.dp).clip(CircleShape)
-            .background(if (selected) Color(0xFF3478D4) else Color.Black.copy(alpha = 0.20f))
+            .background(if (selected) Accent else Color.Black.copy(alpha = 0.20f))
             .border(1.5.dp, if (selected) Color.White else Color.White, CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -3965,7 +4033,7 @@ private fun AlbumCoverImage(photo: PhotoEntry?, modifier: Modifier = Modifier) {
     LaunchedEffect(photo?.uri) {
         bitmap = if (photo == null) null else withContext(Dispatchers.IO) { decodeBitmap(context, photo.uri, 420) }
     }
-    Box(modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFFE5E8EC)), contentAlignment = Alignment.Center) {
+    Box(modifier.clip(RoundedCornerShape(8.dp)).background(LineWarm), contentAlignment = Alignment.Center) {
         bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
     }
 }
@@ -3990,7 +4058,7 @@ private fun AlbumPreviewRow(albums: List<PhotoAlbum>, modifier: Modifier = Modif
 
 @Composable
 private fun BentoPreviewTile(album: PhotoAlbum?, modifier: Modifier = Modifier) {
-    Box(modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xFFE5E8EC))) {
+    Box(modifier.clip(RoundedCornerShape(14.dp)).background(LineWarm)) {
         if (album != null) {
             AlbumCoverImage(album.photos.firstOrNull(), Modifier.matchParentSize())
             Text(album.name, modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
@@ -4020,18 +4088,148 @@ private fun BentoAlbumCover(photos: List<PhotoEntry>, modifier: Modifier = Modif
     }
 }
 
+/**
+ * 에디토리얼 헤더: 왼쪽 정렬한 큰 제목과 그 아래 작은 날짜·보조 라벨.
+ * 제목과 사진 그리드 사이는 포토북처럼 넉넉히 띄운다.
+ */
 @Composable
-private fun PhotoThumbnail(photo: PhotoEntry, selectedNumber: Int?, onClick: () -> Unit) {
-    val context = LocalContext.current
-    var bitmap by remember(photo.uri) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(photo.uri) {
-        bitmap = withContext(Dispatchers.IO) { decodeBitmap(context, photo.uri, 420) }
+private fun EditorialHeader(
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    trailing: @Composable RowScope.() -> Unit = {}
+) {
+    Row(
+        modifier.fillMaxWidth().padding(top = 2.dp, bottom = 20.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                color = Ink,
+                fontSize = 30.sp,
+                lineHeight = 33.sp,
+                letterSpacing = (-0.7).sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle.isNotBlank()) {
+                Spacer(Modifier.height(7.dp))
+                Text(
+                    subtitle,
+                    color = Muted,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    letterSpacing = 0.2.sp,
+                    fontWeight = FontWeight.Normal,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        // 아이콘은 배경·테두리 없이 그대로 둬 사진의 색감을 가리지 않는다.
+        trailing()
     }
-    Column(Modifier.clickable(onClick = onClick)) {
-        Box(Modifier.fillMaxWidth().height(116.dp).clip(RoundedCornerShape(7.dp)).background(Color(0xFFE5E8EC)).then(if (selectedNumber != null) Modifier.border(2.dp, Accent, RoundedCornerShape(7.dp)) else Modifier)) {
-            bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-            if (selectedNumber != null) Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(24.dp).clip(CircleShape).background(Accent), contentAlignment = Alignment.Center) {
-                Text(selectedNumber.toString(), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+}
+
+/**
+ * 에디토리얼 헤더의 작은 날짜 라벨. 예) "2025.01.12 — 2026.12.05 · 1,284장"
+ * 사진이 모두 같은 날이면 날짜를 한 번만 쓴다.
+ */
+private fun editorialDateLabel(photos: List<PhotoEntry>): String {
+    val count = NumberFormat.getNumberInstance(Locale.KOREA).format(photos.size)
+    val dates = photos.map { it.date }.filter { it > 0L }
+    if (dates.isEmpty()) return "${count}장"
+    val formatter = SimpleDateFormat("yyyy.MM.dd", Locale.getDefault())
+    val first = formatter.format(Date(dates.min()))
+    val last = formatter.format(Date(dates.max()))
+    return if (first == last) "$first · ${count}장" else "$first — $last · ${count}장"
+}
+
+/**
+ * 비대칭 벤토 그리드.
+ *
+ * [plan]의 밴드(가로 한 줄)를 LazyColumn 항목으로 하나씩 그린다. 밴드 안의 칸은 모두 밴드 높이를
+ * 채우고 폭 합이 그리드 폭과 같아서 4열에 빈틈이 생기지 않는다. 칸 사이 간격 1.5dp, 모서리 3dp,
+ * 테두리·그림자·카드 배경 없이 사진만 ContentScale.Crop으로 채운다.
+ */
+@Composable
+private fun BentoPhotoGrid(
+    photos: List<PhotoEntry>,
+    plan: List<BentoBand>,
+    bandState: LazyListState,
+    selected: List<Uri>,
+    onPhotoTap: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(
+        state = bandState,
+        modifier = modifier.clipToBounds(),
+        verticalArrangement = Arrangement.spacedBy(BENTO_GAP_DP.dp),
+        contentPadding = PaddingValues(bottom = 16.dp)
+    ) {
+        items(plan.size, key = { plan[it].tiles.first().index }) { bandIndex ->
+            val band = plan[bandIndex]
+            // 밴드 안 칸은 4열 × 1~2행을 나눠 가지므로, 배치도(plan)의 좌표 그대로 놓는다.
+            Box(Modifier.fillMaxWidth().height(band.heightDp.dp).clipToBounds()) {
+                band.tiles.forEach { tile ->
+                    val photo = photos.getOrNull(tile.index) ?: return@forEach
+                    val number = selected.indexOf(photo.uri) + 1
+                    BentoPhotoTile(
+                        photo = photo,
+                        selectedNumber = number.takeIf { it > 0 },
+                        decodeSizePx = if (tile.span >= 2) 720 else 420,
+                        modifier = Modifier
+                            .offset(x = tile.xDp.dp, y = tile.yDp.dp)
+                            .width(tile.widthDp.dp)
+                            .height(tile.heightDp.dp)
+                    ) { onPhotoTap(tile.index) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 벤토 그리드의 사진 한 칸. 라운드 3dp로 잘라 사진만 꽉 채운다.
+ * 선택된 사진은 올리브 톤 오버레이와 번호 배지로 표시한다(기존 선택 표시 유지).
+ */
+@Composable
+private fun BentoPhotoTile(
+    photo: PhotoEntry,
+    selectedNumber: Int?,
+    decodeSizePx: Int,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    var bitmap by remember(photo.uri, decodeSizePx) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(photo.uri, decodeSizePx) {
+        bitmap = withContext(Dispatchers.IO) { decodeBitmap(context, photo.uri, decodeSizePx) }
+    }
+    Box(
+        modifier
+            .clip(RoundedCornerShape(BENTO_CORNER_RADIUS_DP.dp))
+            .background(SurfaceMuted)
+            .clickable(onClick = onClick)
+    ) {
+        bitmap?.let {
+            Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+        if (selectedNumber != null) {
+            Box(Modifier.matchParentSize().background(Accent.copy(alpha = 0.26f)))
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(4.dp).size(22.dp)
+                    .clip(CircleShape).background(Accent),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    selectedNumber.toString(),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -4535,7 +4733,7 @@ private fun PhotoEditorScreen(
 
     val toolLabel = when (activeTool) { "flip" -> "반전"; "crop" -> "자르기"; "tilt" -> "기울기"; else -> "" }
 
-    Scaffold(containerColor = Color(0xFFF7F8FA), bottomBar = {
+    Scaffold(containerColor = CanvasColor, bottomBar = {
         Column(
             Modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.85f))
                 .navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp),
@@ -4769,12 +4967,12 @@ private fun PhotoEditorScreen(
                 }
                 Surface(
                     Modifier.weight(1f).height(58.dp).clickable(enabled = !saving, onClick = onSkip),
-                    color = Color(0xFFF1F2F2), shape = RoundedCornerShape(6.dp)
+                    color = LineWarm, shape = RoundedCornerShape(6.dp)
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        LucideIcon("chevron-last", Modifier.size(21.dp), color = Color(0xFF555B5D))
+                        LucideIcon("chevron-last", Modifier.size(21.dp), color = Muted)
                         Spacer(Modifier.height(3.dp))
-                        Text("건너뛰기", color = Color(0xFF555B5D), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text("건너뛰기", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 Surface(
@@ -4894,7 +5092,7 @@ private fun PhotoEditorScreen(
 private fun CropChip(label: String, selected: Boolean, fontSize: androidx.compose.ui.unit.TextUnit = 11.sp, onClick: (() -> Unit)? = null) {
     Box(
         Modifier.clip(RoundedCornerShape(16.dp))
-            .background(if (selected) Ink else Color(0xFFEDEFF3))
+            .background(if (selected) Ink else LineWarm)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 13.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
@@ -5105,7 +5303,7 @@ private fun EditorToolButton(icon: String, label: String, rotation: Float = 0f, 
         // 편집 도구 아이콘은 30dp, 선 굵기 2px로 통일한다.
         LucideIcon(icon, Modifier.size(30.dp).graphicsLayer { rotationZ = rotation }, strokeWidth = 2f, flipProgress = flipProgress)
         Spacer(Modifier.height(5.dp))
-        Text(label, color = Color(0xFF555B63), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }
 

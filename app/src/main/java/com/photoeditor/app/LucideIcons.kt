@@ -77,6 +77,12 @@ internal val LUCIDE_SVG_PATHS: Map<String, List<String>> = mapOf(
         "M5 12h14",
         "M12 5v14"
     ),
+    // merge: 위아래로 갈라졌다 합쳐지는 세 갈래 화살표(앨범 병합 버튼).
+    "merge" to listOf(
+        "m8 6 4-4 4 4",
+        "M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22",
+        "m20 22-5-5"
+    ),
     "pencil-line" to listOf(
         "M13 21h8",
         "m15 5 4 4",

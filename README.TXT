@@ -2252,3 +2252,109 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
   4) 자르기를 누를 때 두 모서리가 중앙으로 모였다 펴지는지, 정지 상태 형태가 선명한지
   5) 기울기 아이콘이 기본부터 -15도로 기울어 보이고, 눌렀을 때 수평선은 그대로인 채 사각형만 흔들리는지
   6) 네 아이콘의 선 굵기가 서로 같아 보이는지(기울기 사각형이 얇아 보이면 안 됨)
+
+9. 2026-12-05 추가: 앨범 병합 기능
+
+배경
+- 편집한 사진 / 업로드용 사진 화면에서 앨범을 2개 이상 선택하면 하나의 앨범으로 합칠 수 있다.
+- 폴더(MediaStore RELATIVE_PATH)를 실제로 옮겨 합치므로 파일이 복제되지 않고, 원본 사진을
+  지우지도 않는다(위치만 바뀐다).
+
+1) 하단 2단 슬림 바 — [병합] 버튼
+- 편집한 사진 / 업로드용 사진의 선택 바 흰 영역을 [이름 변경 | 병합 | 용량] 세 버튼으로 바꿨다.
+  오른쪽 분리된 빨간 캡슐 [삭제]는 그대로다.
+- SlimSelectionBar 내부 Row의 가로 정렬을 spacedBy → SpaceEvenly로 바꾸고 SlimBarButton의
+  좌우 패딩을 10dp → 8dp, 아이콘-글자 간격을 4dp → 3dp로 줄여, 버튼 폭을 똑같이 나누지 않고
+  내용 폭대로 두어도 360dp 화면 한 줄에 [이름 변경 | 병합 | 용량]이 잘리지 않고 들어간다.
+  라벨은 두 화면 모두 "용량"으로 통일했다(기존 업로드용 사진은 "용량", 편집한 사진은 "용량 조절").
+- 활성화 규칙
+  · 이름 변경·용량: screen == "editAlbums" && 선택 앨범 1개
+  · 병합: 선택 앨범 2개 이상(편집한 사진끼리, 업로드용 사진끼리 각각)
+  · 삭제: 선택 앨범 1개 이상
+  · 업로드용 사진에서는 같은 바에서 이름 변경·용량이 비활성이고 병합만 2개 이상일 때 활성이다.
+- 아이콘: LucideIcons.kt에 공식 Lucide `merge` 3개 path
+  (`m8 6 4-4 4 4` / `M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22` / `m20 22-5-5`)를 등록했고
+  LucideIconsTest에 원문·서브패스 수(3) 검증을 추가했다.
+
+2) 병합 앨범명 팝업(showMergeAlbumsDialog)
+- 자유 입력 OutlinedTextField 아래에 날짜(`calendar-days`)·위치(`map-pinned`)·기존 앨범 이름
+  (`folder`) 추천 칩을 가로 스크롤 한 줄씩 배치했다. 칩을 탭하면 입력칸의 커서 위치에 띄어쓰기로
+  들어가고, 이미 들어 있으면 빠진다(복수 선택). 입력칸 기준으로 선택된 칩은 파란 배경/글자로 바뀐다.
+  · 날짜 구간("A ~ B")의 한쪽만 지우면 남는 물결표와 쉼표를 정리한다(toggleMergeNameToken).
+  · 이미 날짜·위치 추천과 완전히 같은 문자열인 앨범 이름은 중복으로 띄우지 않는다.
+  · 팝업 본문은 heightIn(380dp) + 세로 스크롤이라 칩이 많아도 넘치지 않는다.
+- 날짜 추천
+  · 병합할 모든 앨범 사진의 촬영일(MediaStore DATE_TAKEN → EXIF 촬영일시)을 모아 고유
+    LocalDate를 오름차순으로 정리한다.
+  · 연속된 날짜(plusDays(1))는 "시작 ~ 끝"으로 묶고, 떨어진 구간은 ", "로 잇는다.
+    예) 2026-12-01~03 → "2026-12-01 ~ 2026-12-03"
+        2026-11-10, 2026-12-03 → "2026-11-10, 2026-12-03"
+        2026-11-10, 2026-12-01~02 → "2026-11-10, 2026-12-01 ~ 2026-12-02"
+  · 이 요약 문자열을 입력칸의 기본값으로 미리 채운다. 날짜 칩 영역에는 요약 문자열(고유 날짜가
+    2개 이상일 때)과 개별 날짜 칩을 모두 띄우고 중복만 제거한다.
+  · 촬영 날짜가 없으면 "촬영 날짜 정보 없음"을 안내한다(선택 불가).
+- 위치 추천
+  · 최빈 도시 1개만 뽑지 않는다. 병합할 전체 사진의 EXIF GPS를 약 1km 버킷으로 집계한 뒤
+    사진이 많은 상위 좌표 버킷 최대 12개(MAX_MERGE_LOCATION_BUCKETS)만 Geocoder로 역지오코딩하고,
+    감지된 모든 도시(locality ?: subAdminArea ?: adminArea ?: countryName)를 사진 수 많은 순으로
+    중복 없이 전부 칩으로 띄운다. 기존 renameAlbum·새 앨범 팝업은 상위 8개 버킷의 최빈 도시 1개를
+    쓰는 동작을 그대로 유지한다(resolveAlbumLocation은 detectAlbumCities의 첫 항목).
+  · GPS가 없으면 "위치 정보 없음"을 안내한다.
+- 폴더명 문자 허용과 중복 이름 예외
+  · sanitizeAlbumFolderName은 콤마(,), 물결(~), 공백, 괄호를 그대로 두고 파일시스템 금지 문자
+    (/ \ : * ? " < > |)만 제거한다.
+  · 목표 이름이 이번 병합 대상 앨범(selectedAlbumPaths) 중 하나의 이름과 같으면 "(2)"를 붙이지 않고
+    그 앨범 폴더로 합친다. 병합 대상이 아닌 다른 기존 앨범과 겹칠 때만 " (2)", " (3)"을 붙인다
+    (mergedAlbumFolderName).
+
+3) 실제 파일 이동(mergeAlbums → movePhotosToAlbum)
+- 목표 RELATIVE_PATH: 편집한 사진이면 Pictures/PhotoEditor/<목표이름>/, 업로드용 사진이면
+  Pictures/PhotoEditor/Upload/<목표이름>/.
+- 병합 대상 앨범 사진 중 이미 목표 경로가 아닌 사진만 MediaStore RELATIVE_PATH 업데이트로 옮긴다.
+  파일이 실제로 복제되지 않는다.
+- 파일명이 겹치면 확장자 앞에 _1, _2를 붙여 자동 리네임한다(uniqueMediaFileName).
+  DISPLAY_NAME도 함께 갱신한다.
+- 다른 앱이 만든 사진이라 시스템 확인이 필요한 경우(SecurityException) 또는 항목을 찾지 못한 경우는
+  실패로 세고, 완료 안내에 "N장은 옮기지 못했습니다: <이유>"로 알린다(RecoverableSecurityException 계열).
+  이동한 사진이 하나도 없는데 실패만 있으면 팝업을 닫지 않고 입력칸 아래에 이유를 보여 준다.
+- 완료 후 선택 모드를 풀고(albumManagementMode=false, selectedAlbumPaths.clear()) refreshPhotos()로
+  목록을 다시 읽은 뒤 "앨범 N개를 '<이름>' 앨범으로 병합했습니다. 사진 M장 이동"을 안내한다.
+- 병합으로 사라진 폴더는 휴지통 분류용 SharedPreferences(deleted_album_paths)에서도 지운다
+  (persistDeletedAlbumPaths). 병합 대상이 된 목표 폴더는 삭제 기록에서 제외한다.
+- 재편집 이력 Room DB 갱신에 대해
+  · 현재 코드에는 Room Entity/DAO/Database가 없다. build.gradle.kts·libs.versions.toml에
+    room-runtime/room-compiler/KSP 의존성만 추가되어 있고(커밋 5c92b76), 편집 이력을 저장하는
+    테이블이나 저장 코드는 아직 구현되지 않았다. 따라서 병합 시 갱신할 경로/URI 기록이 존재하지 않는다.
+  · 앱이 실제로 경로를 저장하는 곳은 SharedPreferences 두 곳뿐이라 그중 경로를 쓰는
+    deleted_album_paths만 위와 같이 정리했다. (gallery_visibility의 visible_folders는
+    Pictures/PhotoEditor 밖 폴더만 담으므로 병합과 무관하다.)
+  · 재편집 이력 테이블이 추가되면 mergeAlbums의 이동 직후 지점에서 원본 경로 → 목표 경로로
+    일괄 UPDATE를 넣어야 한다. 그 지점에 주석으로 표시해 두었다.
+
+4) 계산 규칙 단위 테스트(AlbumMergeTest.kt, 11개)
+- summarizeAlbumDates: 연속/불연속/혼합/중복·정렬/하루/빈 목록
+- sanitizeAlbumFolderName: 콤마·물결·공백·괄호 유지, 금지 문자 제거, 공백만이면 빈 문자열
+- mergedAlbumFolderName: 병합 대상 이름과 같을 때 접미사 없음, 다른 앨범과 겹칠 때 (2)/(3), 빈 이름
+- uniqueMediaFileName: 충돌 없음/_1/_2/확장자 없음
+
+빌드·테스트 확인 (2026-12-05)
+
+- 환경: JDK 17.0.21.1, Android SDK(compileSdk/targetSdk 37)
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL (AlbumMergeTest 11/11, LucideIconsTest 9/9, ExampleUnitTest 1/1 통과)
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL (app-debug.apk 약 33.7MB). 남은 경고는 기존 ExifInterface deprecated 2건뿐이다.
+- 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
+  1) 편집한 사진에서 앨범 2개를 길게 눌러 선택했을 때 하단 흰 바에 [이름 변경(비활성) | 병합(활성) | 용량]
+     과 분리된 [삭제]가 한 줄에 잘리지 않고 들어가는지(360dp 화면 기준)
+  2) 병합을 누르면 팝업이 뜨고, 입력칸에 날짜 요약이 기본값으로 채워지는지
+     (예: 사진이 12/1~12/3이면 "2026-12-01 ~ 2026-12-03")
+  3) 날짜 칩에 요약 문자열과 개별 날짜가 함께 뜨고, 탭할 때 커서 위치에 들어가고/빠지는지
+  4) 위치 칩에 여행지 도시가 사진 수 순으로 여러 개 뜨는지(Geocoder 최대 12회), GPS가 없으면
+     "위치 정보 없음"으로 안내하는지
+  5) 앨범 이름 칩이 기존에 지은 이름 그대로 뜨고, 날짜·위치와 같은 문자열은 중복으로 뜨지 않는지
+  6) 병합 후 두 앨범 사진이 한 앨범으로 합쳐지고 사진 수가 늘어나는지, 기기 갤러리 앱에서도
+     Pictures/PhotoEditor/<이름>/ 폴더 하나로 보이는지
+  7) 같은 파일명이 두 앨범에 있을 때 _1이 붙어 둘 다 남는지
+  8) 병합 완료 안내에 이동한 사진 수가 맞게 나오는지, 실패가 있으면 이유가 함께 표시되는지
+  9) 업로드용 사진에서도 병합이 되고 Pictures/PhotoEditor/Upload/<이름>/로 모이는지

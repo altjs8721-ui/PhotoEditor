@@ -113,6 +113,20 @@ class LucideIconsTest {
     }
 
     @Test
+    fun mergeIsTheOfficialLucideMerge() {
+        // 앨범 병합 버튼: 공식 Lucide merge (위아래에서 합쳐지는 세 갈래 화살표) 3개 path
+        assertEquals(
+            listOf(
+                "m8 6 4-4 4 4",
+                "M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22",
+                "m20 22-5-5"
+            ),
+            LUCIDE_SVG_PATHS.getValue("merge")
+        )
+        assertEquals(3, LucideIcons.get("merge")!!.root.size)
+    }
+
+    @Test
     fun circleAndRectIconsKeepTheirSubPaths() {
         assertEquals(3, LUCIDE_SVG_PATHS.getValue("map-pinned").size)
         assertEquals(2, LUCIDE_SVG_PATHS.getValue("settings").size)

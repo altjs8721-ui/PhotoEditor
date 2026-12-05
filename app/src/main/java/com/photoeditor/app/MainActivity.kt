@@ -44,6 +44,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -237,6 +238,10 @@ private const val TRASH_FILTER_COMPRESSED = "compressed"
 // 여행 사진이 수백 장이어도 Geocoder 호출은 이 값 이상 늘리지 않는다.
 private const val MAX_ALBUM_LOCATION_BUCKETS = 8
 
+// 앨범 병합 팝업은 최빈 도시 하나가 아니라 감지된 모든 도시를 칩으로 보여 준다.
+// 그래도 Geocoder 호출이 무한정 늘지 않도록 상위 좌표 버킷 수를 12개로 제한한다.
+private const val MAX_MERGE_LOCATION_BUCKETS = 12
+
 private fun trashFilterMatches(relativePath: String, subFilter: String): Boolean = when (subFilter) {
     TRASH_FILTER_ORIGINAL -> trashPhotoTypeIcon(relativePath) == "camera"
     TRASH_FILTER_EDITED -> trashPhotoTypeIcon(relativePath) == "crop"
@@ -398,6 +403,211 @@ private fun isGalleryVisiblePath(relativePath: String, visibleFolders: Set<Strin
     return path in visibleFolders
 }
 
+// ---------------------------------------------------------------------------
+// 앨범 병합 보조 함수
+// ---------------------------------------------------------------------------
+
+/** RELATIVE_PATH에서 마지막 폴더 이름만 꺼낸다. */
+internal fun albumFolderNameOf(relativePath: String): String =
+    relativePath.trimEnd('/').substringAfterLast('/').ifBlank { "앨범" }
+
+/**
+ * 폴더명으로 쓸 이름을 정리한다.
+ * 콤마(,), 물결(~), 공백, 괄호는 날짜 범위 표기에 필요하므로 그대로 두고,
+ * 파일시스템이 금지하는 문자(/ \ : * ? " < > |)만 제거한다.
+ */
+internal fun sanitizeAlbumFolderName(name: String): String =
+    name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "").trim()
+
+/**
+ * 고유 날짜를 오름차순으로 요약한다.
+ * 연속된 날짜(하루 간격)는 "시작 ~ 끝"으로 묶고, 떨어진 구간은 ", "로 잇는다.
+ * 예) [12-01, 12-02, 12-03] → "2026-12-01 ~ 2026-12-03"
+ *     [11-10, 12-03]         → "2026-11-10, 2026-12-03"
+ *     [11-10, 12-01, 12-02]  → "2026-11-10, 2026-12-01 ~ 2026-12-02"
+ */
+internal fun summarizeAlbumDates(dates: List<LocalDate>): String {
+    val sorted = dates.distinct().sorted()
+    if (sorted.isEmpty()) return ""
+    val parts = mutableListOf<String>()
+    var rangeStart = sorted.first()
+    var previous = rangeStart
+    for (day in sorted.drop(1)) {
+        if (day == previous.plusDays(1)) {
+            previous = day
+            continue
+        }
+        parts += if (rangeStart == previous) rangeStart.toString() else "$rangeStart ~ $previous"
+        rangeStart = day
+        previous = day
+    }
+    parts += if (rangeStart == previous) rangeStart.toString() else "$rangeStart ~ $previous"
+    return parts.joinToString(", ")
+}
+
+/**
+ * 병합 목표 폴더명을 정한다.
+ * - 목표 이름이 이번 병합 대상 앨범 중 하나의 이름과 같으면 접미사 없이 그 폴더로 합친다.
+ * - 병합 대상이 아닌 다른 앨범 이름과 겹칠 때만 " (2)", " (3)"을 붙인다.
+ */
+internal fun mergedAlbumFolderName(
+    desired: String,
+    selectedNames: Set<String>,
+    otherNames: Set<String>
+): String {
+    val base = sanitizeAlbumFolderName(desired)
+    if (base.isBlank()) return ""
+    if (base in selectedNames) return base
+    if (base !in otherNames) return base
+    var suffix = 2
+    while ("$base ($suffix)" in otherNames) suffix++
+    return "$base ($suffix)"
+}
+
+/**
+ * 같은 폴더로 사진을 옮길 때 파일명이 겹치면 확장자 앞에 _1, _2를 붙인다.
+ * 예) IMG_0001.jpg → IMG_0001_1.jpg
+ */
+internal fun uniqueMediaFileName(name: String, occupied: Set<String>): String {
+    if (name !in occupied) return name
+    val dot = name.lastIndexOf('.')
+    val stem = if (dot > 0) name.substring(0, dot) else name
+    val extension = if (dot > 0) name.substring(dot) else ""
+    var index = 1
+    while ("${stem}_$index$extension" in occupied) index++
+    return "${stem}_$index$extension"
+}
+
+private data class AlbumMergeOutcome(val moved: Int, val failed: Int, val error: String?)
+
+/**
+ * MediaStore의 RELATIVE_PATH를 바꿔 사진을 목표 앨범 폴더로 실제 이동한다.
+ * 앱이 만든 사진은 추가 권한 없이 이동되지만, 다른 앱이 만든 사진은 시스템 확인이
+ * 필요해 SecurityException이 날 수 있으므로 실패로 세고 안내 문구를 돌려준다.
+ */
+private fun movePhotosToAlbum(
+    resolver: android.content.ContentResolver,
+    moves: List<Pair<Uri, String>>,
+    targetPath: String,
+    occupiedNames: MutableSet<String>
+): AlbumMergeOutcome {
+    if (moves.isEmpty()) return AlbumMergeOutcome(0, 0, null)
+    var moved = 0
+    var failed = 0
+    var firstError: String? = null
+    for ((uri, currentName) in moves) {
+        val finalName = uniqueMediaFileName(currentName, occupiedNames)
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.RELATIVE_PATH, targetPath)
+            if (finalName != currentName) put(MediaStore.Images.Media.DISPLAY_NAME, finalName)
+        }
+        try {
+            val rows = resolver.update(uri, values, null, null)
+            if (rows > 0) {
+                moved++
+                occupiedNames += finalName
+            } else {
+                failed++
+                if (firstError == null) firstError = "사진 항목을 찾지 못했습니다."
+            }
+        } catch (e: SecurityException) {
+            failed++
+            if (firstError == null) firstError = "다른 앱이 만든 사진은 이 앱에서 옮길 수 없습니다."
+        } catch (e: Exception) {
+            failed++
+            if (firstError == null) firstError = e.message ?: "알 수 없는 오류"
+        }
+    }
+    return AlbumMergeOutcome(moved, failed, firstError)
+}
+
+/**
+ * 사진들의 촬영일(ms)을 모은다. 우선순위: MediaStore DATE_TAKEN → EXIF 촬영일시.
+ * DATE_ADDED는 파일이 기기에 추가된 날짜이므로 촬영일로 쓰지 않는다.
+ */
+private fun captureDateMillis(
+    resolver: android.content.ContentResolver,
+    entries: List<PhotoEntry>
+): List<Long> {
+    val dates = mutableListOf<Long>()
+    for (entry in entries) {
+        if (entry.dateTaken > 0L) {
+            dates += entry.dateTaken
+            continue
+        }
+        runCatching {
+            resolver.openInputStream(entry.uri)?.use { input ->
+                val exif = ExifInterface(input)
+                val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                    ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
+                    ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+                if (rawDate.isNullOrBlank()) null
+                else SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
+                    .parse(rawDate)?.time
+            }
+        }.getOrNull()?.let { if (it > 0L) dates += it }
+    }
+    return dates
+}
+
+/**
+ * 사진들의 EXIF GPS를 약 1km 버킷으로 묶어 사진 수를 세고, 사진이 많은 상위 버킷만
+ * 역지오코딩해 도시 이름을 사진 수 많은 순으로 돌려준다(중복 도시는 합산).
+ * Geocoder는 네트워크/시스템 호출이라 버킷 수(limit) 이상 부르지 않는다.
+ */
+private fun detectAlbumCities(
+    context: android.content.Context,
+    entries: List<PhotoEntry>,
+    limit: Int
+): List<String> {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptyList()
+    if (!Geocoder.isPresent()) return emptyList()
+    val resolver = context.contentResolver
+    val bucketCounts = HashMap<Pair<Int, Int>, Int>()
+    for (entry in entries) {
+        val coordinate: FloatArray = runCatching {
+            val originalUri = MediaStore.setRequireOriginal(entry.uri)
+            resolver.openInputStream(originalUri)?.use { input ->
+                val exif = ExifInterface(input)
+                val latLong = FloatArray(2)
+                if (exif.getLatLong(latLong)) latLong else null
+            }
+        }.getOrNull() ?: continue
+        val key = (coordinate[0].toDouble() * 100).roundToInt() to
+                (coordinate[1].toDouble() * 100).roundToInt()
+        bucketCounts[key] = (bucketCounts[key] ?: 0) + 1
+    }
+    if (bucketCounts.isEmpty()) return emptyList()
+
+    val topBuckets = bucketCounts.entries
+        .sortedWith(
+            compareByDescending<Map.Entry<Pair<Int, Int>, Int>> { it.value }
+                .thenBy { it.key.first }
+                .thenBy { it.key.second }
+        )
+        .take(limit)
+
+    val geocoder = Geocoder(context, Locale.getDefault())
+    val cityCounts = LinkedHashMap<String, Int>()
+    for ((bucket, count) in topBuckets) {
+        val city = runCatching {
+            @Suppress("DEPRECATION")
+            geocoder.getFromLocation(bucket.first / 100.0, bucket.second / 100.0, 1)
+                ?.firstOrNull()
+                ?.let { place ->
+                    place.locality
+                        ?: place.subAdminArea
+                        ?: place.adminArea
+                        ?: place.countryName
+                }
+        }.getOrNull()
+        if (city.isNullOrBlank()) continue
+        cityCounts[city] = (cityCounts[city] ?: 0) + count
+    }
+    // 삽입 순서가 곧 사진이 많은 버킷 순서이므로, 사진 수 내림차순으로 안정 정렬한다.
+    return cityCounts.entries.sortedByDescending { it.value }.map { it.key }
+}
+
 @Composable
 private fun PhotoEditorApp() {
     val context = LocalContext.current
@@ -486,6 +696,17 @@ private fun PhotoEditorApp() {
     var renameAlbumNameField by remember { mutableStateOf(TextFieldValue("")) }
     var renameAlbumLocationLabel by remember { mutableStateOf("위치 정보 없음") }
     var renameAlbumDateLabel by remember { mutableStateOf("") }
+    // 앨범 병합: 선택한 앨범 경로를 따로 기억해 두어야 팝업을 여는 도중 선택이 풀려도 유지된다.
+    var showMergeAlbumsDialog by remember { mutableStateOf(false) }
+    var mergeAlbumPaths by remember { mutableStateOf<List<String>>(emptyList()) }
+    var mergeAlbumIsUpload by remember { mutableStateOf(false) }
+    var mergeAlbumNameField by remember { mutableStateOf(TextFieldValue("")) }
+    var mergeAlbumNameError by remember { mutableStateOf<String?>(null) }
+    var mergeAlbumDateChips by remember { mutableStateOf<List<String>>(emptyList()) }
+    var mergeAlbumDateHint by remember { mutableStateOf("날짜 확인 중...") }
+    var mergeAlbumLocationChips by remember { mutableStateOf<List<String>>(emptyList()) }
+    var mergeAlbumLocationHint by remember { mutableStateOf("위치 확인 중...") }
+    var mergeInProgress by remember { mutableStateOf(false) }
     var showDeleteAlbumDialog by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     var exitSaveRequested by remember { mutableStateOf(false) }
@@ -561,23 +782,7 @@ private fun PhotoEditorApp() {
         withContext(Dispatchers.IO) {
             // 우선순위: MediaStore DATE_TAKEN → EXIF 촬영일시.
             // DATE_ADDED는 파일이 기기에 추가된 날짜이므로 촬영일로 오인하지 않는다.
-            val dates = entries.mapNotNull { entry ->
-                if (entry.dateTaken > 0L) {
-                    entry.dateTaken
-                } else {
-                    runCatching {
-                        context.contentResolver.openInputStream(entry.uri)?.use { input ->
-                            val exif = ExifInterface(input)
-                            val rawDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
-                                ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
-                                ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
-                            if (rawDate.isNullOrBlank()) null
-                            else SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
-                                .parse(rawDate)?.time
-                        }
-                    }.getOrNull()
-                }
-            }.filter { it > 0L }.sorted()
+            val dates = captureDateMillis(context.contentResolver, entries).sorted()
 
             if (dates.isEmpty()) return@withContext "새 편집 앨범" to "촬영 날짜 정보 없음"
             val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
@@ -590,72 +795,8 @@ private fun PhotoEditorApp() {
 
     suspend fun resolveAlbumLocation(entries: List<PhotoEntry>): String =
         withContext(Dispatchers.IO) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext "위치 정보 없음"
-            if (!Geocoder.isPresent()) return@withContext "위치 정보 없음"
-            val resolver = context.contentResolver
-
-            // 1) 모든 사진의 EXIF GPS를 읽어 소수점 둘째 자리(약 1km) 버킷별 사진 수를 집계한다.
-            //    Geocoder는 네트워크/시스템 호출이라 사진 수만큼 부르면 매우 느리므로 먼저 좌표만 모은다.
-            val bucketCounts = HashMap<Pair<Int, Int>, Int>()
-            for (entry in entries) {
-                val coordinate: FloatArray = runCatching {
-                    val originalUri = MediaStore.setRequireOriginal(entry.uri)
-                    resolver.openInputStream(originalUri)?.use { input ->
-                        val exif = ExifInterface(input)
-                        // AndroidX ExifInterface exposes GPS coordinates through
-                        // getLatLong(FloatArray), not a zero-argument latLong property.
-                        val latLong = FloatArray(2)
-                        if (exif.getLatLong(latLong)) latLong else null
-                    }
-                }.getOrNull() ?: continue
-                val latKey = (coordinate[0].toDouble() * 100).roundToInt()
-                val lonKey = (coordinate[1].toDouble() * 100).roundToInt()
-                val key = latKey to lonKey
-                bucketCounts[key] = (bucketCounts[key] ?: 0) + 1
-            }
-            if (bucketCounts.isEmpty()) return@withContext "위치 정보 없음"
-
-            // 2) 사진이 많은 상위 좌표 버킷만 역지오코딩한다(최대 MAX_ALBUM_LOCATION_BUCKETS회).
-            //    같은 좌표는 사진이 많아도 한 번만 조회하고, 동률이면 좌표 순서로 정렬해 결과를 고정한다.
-            val topBuckets = bucketCounts.entries
-                .sortedWith(
-                    compareByDescending<Map.Entry<Pair<Int, Int>, Int>> { it.value }
-                        .thenBy { it.key.first }
-                        .thenBy { it.key.second }
-                )
-                .take(MAX_ALBUM_LOCATION_BUCKETS)
-
-            val geocoder = Geocoder(context, Locale.getDefault())
-            val cityCounts = LinkedHashMap<String, Int>()
-            for ((bucket, count) in topBuckets) {
-                val city = runCatching {
-                    @Suppress("DEPRECATION")
-                    geocoder.getFromLocation(bucket.first / 100.0, bucket.second / 100.0, 1)
-                        ?.firstOrNull()
-                        ?.let { place ->
-                            place.locality
-                                ?: place.subAdminArea
-                                ?: place.adminArea
-                                ?: place.countryName
-                        }
-                }.getOrNull()
-                if (city.isNullOrBlank()) continue
-                // 같은 도시명으로 묶어 사진 수를 합산한다. 삽입 순서 = 사진이 많은 버킷 순서.
-                cityCounts[city] = (cityCounts[city] ?: 0) + count
-            }
-            if (cityCounts.isEmpty()) return@withContext "위치 정보 없음"
-
-            // 3) 사진 수 합계가 가장 많은 도시(최빈값)를 고른다.
-            //    동률이면 먼저 나온(사진이 많은) 버킷의 도시를 유지한다.
-            var bestCity = ""
-            var bestCount = 0
-            for ((city, count) in cityCounts) {
-                if (count > bestCount) {
-                    bestCity = city
-                    bestCount = count
-                }
-            }
-            bestCity.ifBlank { "위치 정보 없음" }
+            // 앨범명에 쓸 도시 하나만 필요할 때는 상위 8개 좌표 버킷만 조회한다(기존과 동일).
+            detectAlbumCities(context, entries, MAX_ALBUM_LOCATION_BUCKETS).firstOrNull() ?: "위치 정보 없음"
         }
 
     suspend fun showAlbumSetup(queue: List<PhotoEntry>) {
@@ -797,6 +938,131 @@ private fun PhotoEditorApp() {
             } else {
                 infoMessage = "앨범명을 변경하지 못했습니다: ${result.exceptionOrNull()?.message ?: "알 수 없는 오류"}"
             }
+        }
+    }
+
+    // 병합 팝업의 추천 칩을 탭했을 때: 커서 위치에 띄어쓰기로 넣고, 이미 있으면 지운다.
+    // 날짜 구간("A ~ B")의 한쪽만 지우면 남는 물결표·쉼표를 정리한다.
+    fun toggleMergeNameToken(value: TextFieldValue, token: String): TextFieldValue {
+        if (token.isBlank()) return value
+        val cleaned = toggleAlbumNameToken(value, token).text
+            .replace(Regex("\\s*~\\s*,"), ",")
+            .replace(Regex(",\\s*~\\s*"), ", ")
+            .replace(Regex("^\\s*~\\s*"), "")
+            .replace(Regex("\\s*~\\s*$"), "")
+            .replace(Regex(",\\s*,"), ",")
+            .replace(Regex("\\s+"), " ")
+            .replace(Regex("\\s*,\\s*"), ", ")
+            .trim()
+            .trim(',')
+            .trim()
+        return TextFieldValue(cleaned, selection = TextRange(cleaned.length))
+    }
+
+    // 병합 팝업을 연다. 선택한 앨범 전체 사진에서 날짜·도시 후보를 모아 기본값과 칩으로 보여 준다.
+    fun openMergeAlbumsDialog() {
+        val paths = selectedAlbumPaths.toList()
+        if (paths.size < 2) {
+            infoMessage = "앨범을 2개 이상 선택해야 병합할 수 있어요."
+            return
+        }
+        mergeAlbumPaths = paths
+        mergeAlbumIsUpload = screen == "uploadAlbums"
+        mergeAlbumNameField = TextFieldValue("")
+        mergeAlbumNameError = null
+        mergeAlbumDateChips = emptyList()
+        mergeAlbumDateHint = "날짜 확인 중..."
+        mergeAlbumLocationChips = emptyList()
+        mergeAlbumLocationHint = "위치 확인 중..."
+        mergeInProgress = false
+        showMergeAlbumsDialog = true
+
+        val entries = photos.filter { it.relativePath in paths }
+        if (entries.isEmpty()) {
+            mergeAlbumDateHint = "촬영 날짜 정보 없음"
+            mergeAlbumLocationHint = "위치 정보 없음"
+            return
+        }
+        scope.launch {
+            val dates = withContext(Dispatchers.IO) {
+                captureDateMillis(context.contentResolver, entries)
+                    .map { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+                    .distinct()
+                    .sorted()
+            }
+            val summary = summarizeAlbumDates(dates)
+            // 요약 문자열(개별 날짜 2개 이상)과 개별 날짜 칩을 모두 올리고 중복만 제거한다.
+            mergeAlbumDateChips = buildList {
+                if (dates.size >= 2 && summary.isNotBlank()) add(summary)
+                addAll(dates.map { it.toString() })
+            }.distinct()
+            mergeAlbumDateHint = if (dates.isEmpty()) "촬영 날짜 정보 없음" else ""
+            if (mergeAlbumNameField.text.isBlank() && summary.isNotBlank()) {
+                mergeAlbumNameField = TextFieldValue(summary, selection = TextRange(summary.length))
+            }
+            val cities = withContext(Dispatchers.IO) {
+                detectAlbumCities(context, entries, MAX_MERGE_LOCATION_BUCKETS)
+            }
+            mergeAlbumLocationChips = cities
+            mergeAlbumLocationHint = if (cities.isEmpty()) "위치 정보 없음" else ""
+        }
+    }
+
+    // 실제 병합: 목표 폴더를 정해 MediaStore RELATIVE_PATH를 바꿔 사진을 옮긴다.
+    fun mergeAlbums(targetPaths: List<String>, desiredName: String, isUpload: Boolean) {
+        val safeName = sanitizeAlbumFolderName(desiredName)
+        if (safeName.isBlank()) {
+            mergeAlbumNameError = "앨범명을 입력해 주세요."
+            return
+        }
+        if (targetPaths.size < 2) {
+            mergeAlbumNameError = "병합할 앨범을 2개 이상 선택해 주세요."
+            return
+        }
+        val uploadBase = "${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/"
+        val base = if (isUpload) uploadBase else "${Environment.DIRECTORY_PICTURES}/PhotoEditor/"
+        val selectedNames = targetPaths.map { albumFolderNameOf(it) }.toSet()
+        val otherNames = (photos.map { it.relativePath } + deletedAlbumPaths)
+            .filter { it.startsWith(base) && it !in targetPaths && (isUpload || !it.startsWith(uploadBase)) }
+            .map { albumFolderNameOf(it) }
+            .toSet()
+        val targetName = mergedAlbumFolderName(safeName, selectedNames, otherNames)
+        // 목표 이름이 병합 대상 앨범 이름과 같으면 그 폴더를 그대로 합친다(접미사 없음).
+        val targetPath = targetPaths.firstOrNull { albumFolderNameOf(it) == targetName } ?: "$base$targetName/"
+        val moves = photos
+            .filter { it.relativePath in targetPaths && it.relativePath != targetPath }
+            .map { it.uri to it.name }
+        val occupiedNames = photos
+            .filter { it.relativePath == targetPath }
+            .map { it.name }
+            .toMutableSet()
+
+        mergeInProgress = true
+        mergeAlbumNameError = null
+        scope.launch {
+            val resolver = context.contentResolver
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching { movePhotosToAlbum(resolver, moves, targetPath, occupiedNames) }
+                    .getOrElse { AlbumMergeOutcome(0, moves.size, it.message ?: "알 수 없는 오류") }
+            }
+            mergeInProgress = false
+            if (outcome.moved == 0 && outcome.failed > 0) {
+                mergeAlbumNameError = "사진을 옮기지 못했습니다: ${outcome.error ?: "알 수 없는 오류"}"
+                return@launch
+            }
+            showMergeAlbumsDialog = false
+            // 재편집 이력 Room DB(EditHistory 등)가 추가되면, 이 지점에서 옮긴 사진의
+            // 원본 경로/URI를 목표 경로(targetPath)로 일괄 갱신해야 한다.
+            // 현재는 Room Entity/DAO가 없어 갱신할 이력 레코드가 존재하지 않는다.
+            // 병합으로 사라진 폴더는 휴지통 분류용 삭제 기록에서도 정리한다.
+            persistDeletedAlbumPaths(deletedAlbumPaths - targetPaths.toSet() - setOf(targetPath))
+            albumManagementMode = false
+            selectedAlbumPaths.clear()
+            refreshPhotos()
+            val failedNote = if (outcome.failed > 0) {
+                " (${outcome.failed}장은 옮기지 못했습니다: ${outcome.error ?: "권한"})"
+            } else ""
+            infoMessage = "앨범 ${targetPaths.size}개를 '$targetName' 앨범으로 병합했습니다. 사진 ${outcome.moved}장 이동$failedNote"
         }
     }
 
@@ -1400,8 +1666,7 @@ private fun PhotoEditorApp() {
                         SlimBarButton(
                             "pencil-line",
                             "이름 변경",
-                            enabled = screen == "editAlbums" && selectedAlbumPaths.size == 1,
-                            modifier = Modifier.weight(1f)
+                            enabled = screen == "editAlbums" && selectedAlbumPaths.size == 1
                         ) {
                             val album = editAlbums.firstOrNull { it.relativePath == selectedAlbumPaths.firstOrNull() }
                             if (album != null) {
@@ -1418,10 +1683,15 @@ private fun PhotoEditorApp() {
                         }
                         Box(Modifier.width(1.dp).height(18.dp).background(Color(0xFFE8EAF0)))
                         SlimBarButton(
+                            "merge",
+                            "병합",
+                            enabled = selectedAlbumPaths.size >= 2
+                        ) { openMergeAlbumsDialog() }
+                        Box(Modifier.width(1.dp).height(18.dp).background(Color(0xFFE8EAF0)))
+                        SlimBarButton(
                             "scaling",
-                            if (screen == "uploadAlbums") "용량" else "용량 조절",
-                            enabled = screen == "editAlbums" && selectedAlbumPaths.size == 1,
-                            modifier = Modifier.weight(1f)
+                            "용량",
+                            enabled = screen == "editAlbums" && selectedAlbumPaths.size == 1
                         ) {
                             infoMessage = "앨범 단위 용량 조절은 다음 단계에서 연결할 예정입니다."
                         }
@@ -2155,6 +2425,95 @@ private fun PhotoEditorApp() {
         )
     }
 
+    if (showMergeAlbumsDialog) {
+        val dateTokens = mergeAlbumDateChips.toSet()
+        val locationTokens = mergeAlbumLocationChips.toSet()
+        // 이미 날짜·위치 추천과 똑같은 문자열은 중복으로 띄우지 않는다.
+        val albumNameTokens = mergeAlbumPaths
+            .map { albumFolderNameOf(it) }
+            .distinct()
+            .filter { it.isNotBlank() && it !in dateTokens && it !in locationTokens }
+        val mergePhotoCount = photos.count { it.relativePath in mergeAlbumPaths }
+        AlertDialog(
+            onDismissRequest = { if (!mergeInProgress) showMergeAlbumsDialog = false },
+            title = { Text("앨범 ${mergeAlbumPaths.size}개 병합") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = mergeAlbumNameField,
+                        onValueChange = {
+                            mergeAlbumNameField = it
+                            mergeAlbumNameError = null
+                        },
+                        singleLine = true,
+                        label = { Text("병합 앨범명") },
+                        isError = mergeAlbumNameError != null,
+                        supportingText = mergeAlbumNameError?.let { message ->
+                            @Composable { Text(message) }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "사진 ${mergePhotoCount}장을 한 폴더로 옮깁니다. 원본 파일은 지우지 않고 위치만 바꿉니다.",
+                        color = Muted, fontSize = 12.sp
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("날짜", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        if (mergeAlbumDateChips.isEmpty()) {
+                            Text(mergeAlbumDateHint.ifBlank { "촬영 날짜 정보 없음" }, color = Muted, fontSize = 12.sp)
+                        } else {
+                            MergeSuggestionRow(
+                                icon = "calendar-days",
+                                tokens = mergeAlbumDateChips,
+                                nameText = mergeAlbumNameField.text,
+                                onToggle = { token -> mergeAlbumNameField = toggleMergeNameToken(mergeAlbumNameField, token) }
+                            )
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("위치", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        if (mergeAlbumLocationChips.isEmpty()) {
+                            Text(mergeAlbumLocationHint.ifBlank { "위치 정보 없음" }, color = Muted, fontSize = 12.sp)
+                        } else {
+                            MergeSuggestionRow(
+                                icon = "map-pinned",
+                                tokens = mergeAlbumLocationChips,
+                                nameText = mergeAlbumNameField.text,
+                                onToggle = { token -> mergeAlbumNameField = toggleMergeNameToken(mergeAlbumNameField, token) }
+                            )
+                        }
+                    }
+                    if (albumNameTokens.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("앨범 이름", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            MergeSuggestionRow(
+                                icon = "folder",
+                                tokens = albumNameTokens,
+                                nameText = mergeAlbumNameField.text,
+                                onToggle = { token -> mergeAlbumNameField = toggleMergeNameToken(mergeAlbumNameField, token) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !mergeInProgress,
+                    onClick = { mergeAlbums(mergeAlbumPaths, mergeAlbumNameField.text, mergeAlbumIsUpload) }
+                ) { Text(if (mergeInProgress) "병합 중..." else "병합") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !mergeInProgress,
+                    onClick = { showMergeAlbumsDialog = false }
+                ) { Text("취소") }
+            }
+        )
+    }
+
     if (showDeleteAlbumDialog) {
         val targetAlbums = selectedAlbumPaths.mapNotNull { path ->
             val albumPhotosForDelete = photos.filter { it.relativePath == path }
@@ -2673,7 +3032,9 @@ private fun SlimSelectionBar(
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    // 버튼을 같은 폭으로 나누지 않고 내용 폭대로 두어, 앨범 바의
+                    // [이름 변경 | 병합 | 용량] 세 버튼이 한 줄에 깔끔히 들어가게 한다.
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                     content = content
                 )
             }
@@ -2709,12 +3070,12 @@ private fun SlimBarButton(
     Row(
         modifier.clip(RoundedCornerShape(50)).background(background)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 8.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
         LucideIcon(icon, Modifier.size(15.dp), color = contentColor)
-        Spacer(Modifier.size(4.dp))
+        Spacer(Modifier.size(3.dp))
         Text(label, color = contentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
@@ -2740,6 +3101,45 @@ private fun SlimBarDestructiveButton(
         LucideIcon(icon, Modifier.size(15.dp), color = contentColor)
         Spacer(Modifier.size(4.dp))
         Text(label, color = contentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+/**
+ * 병합 앨범명 팝업의 추천 칩 한 줄.
+ * 탭하면 입력칸의 커서 위치에 띄어쓰기와 함께 들어가고, 이미 들어 있으면 빠진다(복수 선택).
+ * 칩이 많아도 팝업이 넘치지 않도록 가로 스크롤로 보여 준다.
+ */
+@Composable
+private fun MergeSuggestionRow(
+    icon: String,
+    tokens: List<String>,
+    nameText: String,
+    onToggle: (String) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        tokens.forEach { token ->
+            val included = nameText.contains(token)
+            Row(
+                Modifier.clip(RoundedCornerShape(50))
+                    .background(if (included) Color(0xFFEAF1FF) else Color(0xFFF2F4F8))
+                    .clickable { onToggle(token) }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LucideIcon(icon, Modifier.size(14.dp), color = if (included) Accent else Muted)
+                Spacer(Modifier.size(4.dp))
+                Text(
+                    token,
+                    color = if (included) Accent else Ink,
+                    fontSize = 12.sp,
+                    maxLines = 1
+                )
+            }
+        }
     }
 }
 

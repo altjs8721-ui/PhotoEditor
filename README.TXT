@@ -2934,3 +2934,100 @@ DB에 조용히 기록·동기화되도록 연결했다. 재편집 화면, ZIP �
   열기와 공유를 제공하고, 파일을 확인할 수 없으면 파일 없음으로 표시한다.
 - 화면에서 진행률과 취소를 제공한다. 앞서 완료한 앨범의 ZIP은 취소해도
   보존한다. 백업은 앨범의 편집본 파일만 포함한다.
+
+============================================================
+[2026-12-05 원본 정리(편집이 끝난 원본 사진 정리) 구현]
+============================================================
+
+1) 무엇을 했나
+
+편집 앨범(편집한 사진)에서 앨범을 고른 뒤 상단 ⋮ 메뉴의 [원본 정리]를 누르면,
+그 앨범들의 ACTIVE 편집본에 연결된 "원본 사진"만 시스템 휴지통(30일 복구 가능)으로
+보낸다. 편집본 파일은 그대로 두고, Room DB의 편집 이력도 지우거나 상태를 바꾸지 않는다.
+확인 팝업에서 대상 앨범·유지되는 편집본 수·정리 대상 원본 수·확보 가능 용량을 먼저 보여 준다.
+
+2) 조회·계산 로직
+
+- PhotoEditorDao.getActiveEditedPhotosByAlbumPaths(albumPaths, status = ACTIVE)
+  · editedRelativePath IN (:albumPaths) AND status = 'ACTIVE' 인 편집본을 최신순으로 조회한다.
+- EditHistoryStore.activeEditsForAlbums(context, albumPaths)
+  · 위 DAO 조회를 경로 800개 단위로 나눠 실행하고 CleanupEdit(editedUri·originalUri·
+    originalRelativePath·editedRelativePath) 목록으로 돌려준다. DB 오류는 빈 목록으로 삼킨다.
+- data/OriginalCleanup.kt (순수 Kotlin, 안드로이드 의존 없음 → JVM 단위 테스트 대상)
+  · planCleanupCandidates(albumPaths, edits)
+    - 선택한 앨범들의 편집본에서 originalUri만 뽑아 distinct(같은 원본으로 여러 장 편집해도 1장).
+    - originalRelativePath가 Pictures/PhotoEditor/ 안을 가리키거나 URI 문자열이 그 폴더를
+      가리키면 정리 대상에서 제외한다(편집본을 원본으로 오인해 편집본을 지우는 사고 방지).
+    - keptEditCount = 선택한 앨범의 ACTIVE 편집본 수(= 정리 후 남는 편집본 수).
+  · resolveCleanupPlan(candidates, existingOriginalUris, sizesByUri)
+    - 지금 기기에서 접근 가능하고 휴지통에 없는 사진(MediaStore 조회 결과)에 있는 원본만 남긴다.
+      이력에는 있는데 기기에서 찾지 못한 원본은 missingOriginalCount로만 세고 대상에서 뺀다.
+    - totalBytes = 남은 원본들의 실제 파일 크기 합(모르는 값은 0, 임의 수치를 만들지 않음).
+  · normalizeAlbumPath / isPhotoEditorOwnedPath / isPhotoEditorOwnedUri
+    · originalCleanupAlbumLabel(1개면 앨범명, 여러 개면 "선택한 N개 앨범")
+    · originalCleanupSuccessMessage("원본 M장을 휴지통으로 옮겼습니다.")
+- MainActivity.queryPhotoSizesBytes(): 원본이 수백 장이어도 URI마다 열지 않도록
+  MediaStore _ID IN (...) 로 SIZE를 한 번에 읽고, 못 읽은 값만 단건 조회로 보완한다.
+
+3) 메뉴·팝업·실행
+
+- AlbumOverflowMenu.kt
+  · CLEANUP_ORIGINALS("shredder", "원본 정리") 추가, 앨범 삭제 항목 라벨을 "삭제"→"앨범 삭제"로 변경.
+  · 순서: 백업 · 용량 조절 · 이름 변경 · 병합 │ 원본 정리 · 앨범 삭제
+    (albumOverflowDividerAbove(CLEANUP_ORIGINALS) = true 인 자리 위에 HorizontalDivider)
+  · 활성 규칙: 원본 정리 = 앨범 1개 이상 선택.
+  · 아이콘은 기존 LucideIcons.kt에 있는 shredder를 쓴다(eraser/sparkles는 아직 등록돼 있지 않고,
+    trash는 앨범 삭제와 겹친다).
+  · 같은 시점 ZIP 백업 작업으로 상단 ⋮는 앨범 선택이 없어도 항상 보이게 바뀌었다(백업 이력 바로가기
+    때문). 그래서 선택 0개일 때는 원본 정리·앨범 삭제·백업이 회색으로 비활성 표시된다.
+    ZIP 백업 쪽에서 붙인 [백업 이력] 항목은 구분선 위(백업 바로 아래)로 옮겨 관리 묶음에 두었다.
+- MainActivity.openOriginalCleanup(): Dispatchers.IO에서 위 로직을 돌려 계획을 만든다.
+  · 정리 대상 0장 → 팝업 없이 "정리할 수 있는 연결된 원본 사진이 없습니다." 안내(infoMessage).
+  · 1장 이상 → AlertDialog
+    제목 "원본 사진을 정리할까요?"
+    본문: 앨범명(또는 "선택한 N개 앨범") / "유지되는 편집본 N장" /
+          "정리 대상 원본 M장 · 확보 가능 용량 …" /
+          "편집본은 그대로 유지되며, 연결된 원본 사진만 시스템 휴지통으로 이동합니다.
+           원본이 영구삭제되면 기존 편집본 기준으로만 재편집할 수 있습니다."
+    버튼: 취소 / [휴지통으로 이동](#C65C5C)
+- [휴지통으로 이동] → 기존 createTrashRequest 흐름(requestMoveToTrash)을 그대로 쓴다.
+  · RESULT_OK 뒤 photos 새로고침(queryDevicePhotos + syncActiveAlbum), 앨범 선택 해제,
+    "원본 M장을 휴지통으로 옮겼습니다." 안내.
+  · requestMoveToTrash에 skipEditHistoryUpdate / successMessage 인자를 추가했다.
+    원본 정리는 skipEditHistoryUpdate = true로 호출해 2000장 단위 배치가 끝날 때까지
+    EditedPhotoEntity.status를 TRASHED로 바꾸지 않는다(편집본은 계속 ACTIVE).
+    다른 호출부(사진 선택 삭제·앨범 삭제·편집 후 원본 삭제)는 기존과 똑같이 동작한다.
+
+4) 안전장치 요약
+
+- 원본 삭제는 항상 사용자가 팝업에서 [휴지통으로 이동]을 눌렀을 때만 일어난다.
+- 편집본 파일과 편집 이력 행은 지우지 않는다(상태도 바꾸지 않는다).
+- Pictures/PhotoEditor/ 내부 파일은 원본으로 쓰지 않는다.
+- 이력에만 있고 기기에 없는 원본은 세기만 하고 요청 목록에 넣지 않는다.
+- 시스템 휴지통이므로 30일 안에는 갤럭시 갤러리/앱 휴지통에서 복구할 수 있다.
+
+5) 검증 (2026-12-05, 이 작업 환경)
+
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL. 전체 118개 중 실패 0.
+  새로 추가한 OriginalCleanupTest 15개(중복 제거·앨범 필터·끝 `/` 무관·앱 폴더 제외·
+  기기 대조·용량 합산·음수/미확인 크기·라벨/문구)와 AlbumOverflowMenuTest 갱신 7개 포함.
+  (같은 시점 ZIP 백업 작업이 함께 올라와 AlbumZipNamesTest 3개가 더해진 수다.)
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL. 경고는 기존 ExifInterface·getLatLong deprecated 두 건뿐이다.
+- Room DAO 조회와 시스템 휴지통 요청은 안드로이드 런타임이 필요해 계측 테스트 영역이라,
+  단위 테스트에서는 순수 계산 규칙과 메뉴 규칙을 고정했다.
+- 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
+  1) 앨범 1개를 골라 ⋮ → 원본 정리에서 앨범명·편집본 수·원본 수·용량이 맞게 나오는지
+  2) [휴지통으로 이동] 후 시스템 확인창 → 편집 앨범에는 편집본이 그대로 남고,
+     갤럭시 갤러리/휴지통에는 원본이 보이는지
+  3) 같은 원본으로 두 장 이상 편집한 앨범에서 원본이 한 번만 세어지는지
+  4) 원본이 이미 지워진 앨범에서 "정리할 수 있는 연결된 원본 사진이 없습니다."가 뜨는지
+  5) 그 뒤 앱을 껐다 켜도 편집 앨범 목록·재편집이 그대로인지
+
+6) 다음 단계로 넘긴 것
+
+- 원본 정리를 실행한 이력(정리한 원본 수·시각·용량)은 아직 DB에 남기지 않는다.
+  필요해지면 edited_photos를 바탕으로 별도 표를 붙이면 된다.
+- 1단계에서 만든 편집 이력을 읽어 원본+설정으로 여는 재편집 화면 연결.
+  (ZIP 백업은 같은 날 별도 커밋으로 올라와 있다.)

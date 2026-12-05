@@ -114,6 +114,35 @@ object EditHistoryStore {
         Log.w(TAG, "앨범 병합에 따른 이력 경로 갱신에 실패했습니다(병합 자체는 정상).", it)
     }.getOrDefault(false)
 
+    /**
+     * 선택한 편집 앨범(경로)들에 속한 ACTIVE 편집본을 "원본 정리" 계산용으로 읽는다.
+     *
+     * 읽기 전용이며, DB 오류는 빈 목록으로 삼킨다(화면은 "정리할 원본 없음"으로 안내한다).
+     * 끝 `/`가 빠진 예전 기록까지 놓치지 않도록 부르는 쪽에서 두 표기를 모두 넘긴다.
+     */
+    internal suspend fun activeEditsForAlbums(
+        context: Context,
+        albumRelativePaths: Collection<String>
+    ): List<CleanupEdit> {
+        val paths = albumRelativePaths.filter { it.isNotBlank() }.distinct()
+        if (paths.isEmpty()) return emptyList()
+        val result = mutableListOf<CleanupEdit>()
+        for (batch in chunkedBatches(paths)) {
+            val rows = runCatching { dao(context).getActiveEditedPhotosByAlbumPaths(batch) }
+                .onFailure { Log.w(TAG, "원본 정리 대상 편집본을 읽지 못했습니다.", it) }
+                .getOrDefault(emptyList())
+            rows.mapTo(result) { entity ->
+                CleanupEdit(
+                    editedUri = entity.editedUri,
+                    originalUri = entity.originalUri,
+                    originalRelativePath = entity.originalRelativePath,
+                    editedRelativePath = entity.editedRelativePath
+                )
+            }
+        }
+        return result
+    }
+
     /** 완료한 ZIP 백업 이력 한 건. */
     suspend fun recordBackup(context: Context, entity: BackupHistoryEntity): Boolean =
         runCatching { dao(context).insertBackupHistory(entity) }

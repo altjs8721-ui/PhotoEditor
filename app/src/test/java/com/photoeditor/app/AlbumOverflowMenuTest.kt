@@ -14,7 +14,7 @@ class AlbumOverflowMenuTest {
     @Test
     fun menuKeepsTheAgreedOrder() {
         assertEquals(
-            listOf("백업", "용량 조절", "이름 변경", "병합", "삭제"),
+            listOf("백업", "용량 조절", "이름 변경", "병합", "원본 정리", "앨범 삭제"),
             ALBUM_OVERFLOW_ORDER.map { it.label }
         )
     }
@@ -22,9 +22,38 @@ class AlbumOverflowMenuTest {
     @Test
     fun everyMenuItemsUsesItsLucideIcon() {
         assertEquals(
-            listOf("archive", "scaling", "pencil-line", "merge", "trash"),
+            listOf("archive", "scaling", "pencil-line", "merge", "shredder", "trash"),
             ALBUM_OVERFLOW_ORDER.map { it.icon }
         )
+        // 메뉴에 쓰는 아이콘은 모두 등록되어 있어야 한다(없으면 아이콘 없이 글자만 나온다).
+        ALBUM_OVERFLOW_ORDER.forEach { action ->
+            assertTrue("${action.label} 아이콘(${action.icon})이 없습니다", LucideIcons.has(action.icon))
+        }
+    }
+
+    @Test
+    fun dividerSitsBetweenAlbumManagementAndDeletion() {
+        // 구분선은 "원본 정리" 바로 위 한 곳뿐이다. 위는 앨범 관리, 아래는 파일·앨범 삭제.
+        assertEquals(
+            listOf(AlbumOverflowAction.CLEANUP_ORIGINALS),
+            ALBUM_OVERFLOW_ORDER.filter { albumOverflowDividerAbove(it) }
+        )
+        assertEquals(
+            listOf(
+                AlbumOverflowAction.BACKUP,
+                AlbumOverflowAction.RESIZE,
+                AlbumOverflowAction.RENAME,
+                AlbumOverflowAction.MERGE
+            ),
+            ALBUM_OVERFLOW_ORDER.takeWhile { !albumOverflowDividerAbove(it) }
+        )
+    }
+
+    @Test
+    fun cleanupOriginalsNeedsAtLeastOneAlbum() {
+        assertFalse(isAlbumOverflowActionEnabled(AlbumOverflowAction.CLEANUP_ORIGINALS, 0))
+        assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.CLEANUP_ORIGINALS, 1))
+        assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.CLEANUP_ORIGINALS, 4))
     }
 
     @Test

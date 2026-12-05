@@ -21,7 +21,12 @@ import android.provider.OpenableColumns
 import com.photoeditor.app.data.EditHistoryStore
 import com.photoeditor.app.data.EditRecipeJson
 import com.photoeditor.app.data.EditedPhotoEntity
+import com.photoeditor.app.data.ORIGINAL_CLEANUP_EMPTY_MESSAGE
 import com.photoeditor.app.data.PhotoStatus
+import com.photoeditor.app.data.originalCleanupAlbumLabel
+import com.photoeditor.app.data.originalCleanupSuccessMessage
+import com.photoeditor.app.data.planCleanupCandidates
+import com.photoeditor.app.data.resolveCleanupPlan
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ManagedActivityResultLauncher
@@ -85,6 +90,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -819,6 +825,9 @@ private fun PhotoEditorApp() {
     var moveToTrashBatchIndex by remember { mutableIntStateOf(0) }
     var advanceEditorAfterTrash by remember { mutableStateOf(false) }
     var clearAlbumSelectionAfterTrash by remember { mutableStateOf(false) }
+    // 원본 정리는 "원본" URI만 옮기므로 편집본 이력 상태를 건드리지 않는다(편집본은 계속 ACTIVE).
+    var skipEditStatusAfterTrash by remember { mutableStateOf(false) }
+    var trashSuccessMessage by remember { mutableStateOf<String?>(null) }
     var editorQueue by remember { mutableStateOf<List<PhotoEntry>>(emptyList()) }
     var editorIndex by remember { mutableIntStateOf(0) }
     var activeEditAlbumPath by remember { mutableStateOf<String?>(null) }
@@ -853,6 +862,13 @@ private fun PhotoEditorApp() {
     var showAlbumOverflowMenu by remember { mutableStateOf(false) }
     var backupInitialPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var backupStartsOnHistory by remember { mutableStateOf(false) }
+    // 원본 정리: 확인 팝업에 필요한 값을 미리 계산해 둔다.
+    var showCleanupOriginalsDialog by remember { mutableStateOf(false) }
+    var cleanupLoading by remember { mutableStateOf(false) }
+    var cleanupAlbumLabel by remember { mutableStateOf("") }
+    var cleanupKeptCount by remember { mutableIntStateOf(0) }
+    var cleanupTargetUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var cleanupTargetBytes by remember { mutableStateOf(0L) }
     var showExitDialog by remember { mutableStateOf(false) }
     // 편집 화면의 현재 사진에 변경 사항이 있는지, 저장이 진행 중인지.
     // 시스템 뒤로가기에서 확인 팝업 없이 나갈지 판단하는 데 쓴다.
@@ -1290,7 +1306,8 @@ private fun PhotoEditorApp() {
             val completedUris = moveToTrashBatches.getOrNull(moveToTrashBatchIndex).orEmpty().toSet()
             // 시스템 휴지통으로 실제 이동된 뒤에만 상태를 TRASHED로 바꾼다.
             // 편집본이 아닌 URI는 DB에 행이 없으므로 그냥 실제로 바뀌는 행이 없다(무해).
-            if (completedUris.isNotEmpty()) {
+            // 원본 정리는 옮기는 URI가 "원본"이라 편집본 이력을 그대로 두어야 하므로 건너뛴다.
+            if (completedUris.isNotEmpty() && !skipEditStatusAfterTrash) {
                 scope.launch {
                     withContext(Dispatchers.IO) {
                         EditHistoryStore.updateStatus(
@@ -1321,6 +1338,8 @@ private fun PhotoEditorApp() {
                     pendingAlbumTrashUris = emptyMap()
                     advanceEditorAfterTrash = false
                     clearAlbumSelectionAfterTrash = false
+                    skipEditStatusAfterTrash = false
+                    trashSuccessMessage = null
                     infoMessage = "휴지통으로 이동하지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
                     refreshPhotos()
                     refreshTrash()
@@ -1328,11 +1347,14 @@ private fun PhotoEditorApp() {
             } else {
                 val shouldAdvance = advanceEditorAfterTrash
                 val shouldClearAlbumSelection = clearAlbumSelectionAfterTrash
+                val successMessage = trashSuccessMessage
                 moveToTrashBatches = emptyList()
                 pendingAlbumTrashUris = emptyMap()
                 moveToTrashBatchIndex = 0
                 advanceEditorAfterTrash = false
                 clearAlbumSelectionAfterTrash = false
+                skipEditStatusAfterTrash = false
+                trashSuccessMessage = null
                 // 앨범 상세에서 고른 사진이 휴지통으로 넘어갔으니 선택을 비운다.
                 albumSelectedUris.clear()
                 refreshPhotos()
@@ -1342,6 +1364,7 @@ private fun PhotoEditorApp() {
                     albumManagementMode = false
                     selectedAlbumPaths.clear()
                 }
+                successMessage?.let { infoMessage = it }
             }
         } else {
             // 사용자가 시스템 확인창을 취소하면 "복원된 항목" 목록에 그대로 남긴다.
@@ -1351,6 +1374,8 @@ private fun PhotoEditorApp() {
             moveToTrashBatchIndex = 0
             advanceEditorAfterTrash = false
             clearAlbumSelectionAfterTrash = false
+            skipEditStatusAfterTrash = false
+            trashSuccessMessage = null
             refreshTrash()
         }
     }
@@ -1529,7 +1554,7 @@ private fun PhotoEditorApp() {
     }
     permanentDeleteLauncherRef = permanentDeleteLauncher
 
-    fun requestMoveToTrash(uris: List<Uri>, advanceEditor: Boolean = false, clearAlbumSelection: Boolean = false, deletedAlbums: List<PhotoAlbum> = emptyList()) {
+    fun requestMoveToTrash(uris: List<Uri>, advanceEditor: Boolean = false, clearAlbumSelection: Boolean = false, deletedAlbums: List<PhotoAlbum> = emptyList(), skipEditHistoryUpdate: Boolean = false, successMessage: String? = null) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             infoMessage = "시스템 휴지통은 Android 11 이상에서 지원됩니다. 사진은 삭제하지 않았습니다."
             return
@@ -1541,6 +1566,8 @@ private fun PhotoEditorApp() {
         moveToTrashBatchIndex = 0
         advanceEditorAfterTrash = advanceEditor
         clearAlbumSelectionAfterTrash = clearAlbumSelection
+        skipEditStatusAfterTrash = skipEditHistoryUpdate
+        trashSuccessMessage = successMessage
         runCatching {
             val request = MediaStore.createTrashRequest(context.contentResolver, batches.first(), true)
             moveToTrashLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
@@ -1549,7 +1576,56 @@ private fun PhotoEditorApp() {
             pendingAlbumTrashUris = emptyMap()
             advanceEditorAfterTrash = false
             clearAlbumSelectionAfterTrash = false
+            skipEditStatusAfterTrash = false
+            trashSuccessMessage = null
             infoMessage = "휴지통으로 이동하지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
+        }
+    }
+
+    /**
+     * ⋮ 메뉴의 [원본 정리]. 선택한 편집 앨범들의 ACTIVE 편집본에서 연결된 원본만 모아,
+     * 기기에 실제로 남아 있는지 대조한 뒤 확인 팝업을 띄운다.
+     *
+     * 정리할 원본이 0장이면 팝업 없이 안내 문구만 보여 준다. 편집본 파일과 Room 이력은 건드리지 않는다.
+     */
+    fun openOriginalCleanup() {
+        val paths = selectedAlbumPaths.toList()
+        if (paths.isEmpty() || cleanupLoading) return
+        // 편집 이력에는 끝 `/`가 붙은 경로만 기록되지만, 혹시 모를 예전 표기까지 놓치지 않게 두 가지를 넘긴다.
+        val queryPaths = (paths + paths.map { it.trimEnd('/') }).filter { it.isNotBlank() }.distinct()
+        cleanupLoading = true
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val edits = EditHistoryStore.activeEditsForAlbums(context, queryPaths)
+                    val candidates = planCleanupCandidates(paths, edits)
+                    if (candidates.isEmpty) {
+                        null
+                    } else {
+                        // 휴지통에 있지 않고 지금 접근 가능한 사진만 "실제 존재"로 본다.
+                        val deviceUris = queryDevicePhotos(context).mapTo(HashSet()) { it.uri.toString() }
+                        val present = candidates.originalUris.filter { it in deviceUris }
+                        val sizes = queryPhotoSizesBytes(context, present.map { Uri.parse(it) })
+                        resolveCleanupPlan(candidates, deviceUris, sizes)
+                    }
+                }
+            }
+            cleanupLoading = false
+            outcome.onSuccess { plan ->
+                if (plan == null || plan.isEmpty) {
+                    infoMessage = ORIGINAL_CLEANUP_EMPTY_MESSAGE
+                } else {
+                    cleanupAlbumLabel = originalCleanupAlbumLabel(
+                        paths.map { path -> path.trimEnd('/').substringAfterLast('/').ifBlank { "앨범" } }
+                    )
+                    cleanupKeptCount = plan.keptEditCount
+                    cleanupTargetUris = plan.originalUris.map { Uri.parse(it) }
+                    cleanupTargetBytes = plan.totalBytes
+                    showCleanupOriginalsDialog = true
+                }
+            }.onFailure {
+                infoMessage = "원본 정리 대상을 확인하지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
+            }
         }
     }
 
@@ -2063,6 +2139,14 @@ private fun PhotoEditorApp() {
                                 containerColor = Color.White
                             ) {
                                 ALBUM_OVERFLOW_ORDER.forEach { action ->
+                                    // 앨범 관리(백업·용량·이름·병합)와 파일·앨범 삭제를 구분선으로 나눈다.
+                                    if (albumOverflowDividerAbove(action)) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(vertical = 4.dp),
+                                            thickness = 1.dp,
+                                            color = Color(0xFFE8EAF0)
+                                        )
+                                    }
                                     val enabled = isAlbumOverflowActionEnabled(action, selectedAlbumPaths.size)
                                     val contentColor = when {
                                         !enabled -> Muted.copy(alpha = 0.45f)
@@ -2094,21 +2178,25 @@ private fun PhotoEditorApp() {
                                                     infoMessage = "용량 조절 기능은 추후 연결할 예정입니다."
                                                 AlbumOverflowAction.RENAME -> openRenameAlbumDialog()
                                                 AlbumOverflowAction.MERGE -> openMergeAlbumsDialog()
+                                                AlbumOverflowAction.CLEANUP_ORIGINALS -> openOriginalCleanup()
                                                 AlbumOverflowAction.DELETE -> showDeleteAlbumDialog = true
                                             }
                                         }
                                     )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("백업 이력", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium) },
-                                    leadingIcon = { LucideIcon("archive", Modifier.size(19.dp), color = Ink) },
-                                    onClick = {
-                                        showAlbumOverflowMenu = false
-                                        backupInitialPaths = emptySet()
-                                        backupStartsOnHistory = true
-                                        screen = "backup"
+                                    // ZIP 백업 이력 바로가기. 백업 항목 바로 아래(앨범 관리 묶음)에 둔다.
+                                    if (action == AlbumOverflowAction.BACKUP) {
+                                        DropdownMenuItem(
+                                            text = { Text("백업 이력", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium) },
+                                            leadingIcon = { LucideIcon("archive", Modifier.size(19.dp), color = Ink) },
+                                            onClick = {
+                                                showAlbumOverflowMenu = false
+                                                backupInitialPaths = emptySet()
+                                                backupStartsOnHistory = true
+                                                screen = "backup"
+                                            }
+                                        )
                                     }
-                                )
+                                }
                             }
                         }
                     }
@@ -2945,6 +3033,55 @@ private fun PhotoEditorApp() {
                 }) { Text("삭제", color = Color(0xFFC65C5C)) }
             },
             dismissButton = { TextButton(onClick = { showDeleteAlbumDialog = false }) { Text("취소") } }
+        )
+    }
+
+    if (showCleanupOriginalsDialog) {
+        // 편집본은 그대로 두고, 그 편집본을 만든 원본만 시스템 휴지통으로 보내는 확인 팝업.
+        AlertDialog(
+            onDismissRequest = { showCleanupOriginalsDialog = false },
+            title = { Text("원본 사진을 정리할까요?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        cleanupAlbumLabel,
+                        color = Ink,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text("유지되는 편집본 ${cleanupKeptCount}장", color = Muted, fontSize = 13.sp)
+                    Text(
+                        "정리 대상 원본 ${cleanupTargetUris.size}장 · 확보 가능 용량 ${formatBytes(cleanupTargetBytes)}",
+                        color = Muted,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        "편집본은 그대로 유지되며, 연결된 원본 사진만 시스템 휴지통으로 이동합니다. " +
+                            "원본이 영구삭제되면 기존 편집본 기준으로만 재편집할 수 있습니다.",
+                        color = Muted,
+                        fontSize = 12.sp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val targets = cleanupTargetUris
+                    showCleanupOriginalsDialog = false
+                    if (targets.isNotEmpty()) {
+                        requestMoveToTrash(
+                            uris = targets,
+                            clearAlbumSelection = true,
+                            skipEditHistoryUpdate = true,
+                            successMessage = originalCleanupSuccessMessage(targets.size)
+                        )
+                    }
+                }) { Text("휴지통으로 이동", color = Color(0xFFC65C5C)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCleanupOriginalsDialog = false }) { Text("취소") }
+            }
         )
     }
 
@@ -5850,6 +5987,50 @@ private fun queryPhotoSizeBytes(context: android.content.Context, uri: Uri): Lon
         } else 0L
     } ?: 0L
 }.getOrDefault(0L)
+
+/**
+ * 여러 사진의 파일 용량을 한 번에 읽는다(URI → 바이트).
+ *
+ * "원본 정리"는 원본이 수백 장일 수 있어 URI마다 열어 보지 않고
+ * MediaStore 이미지 표를 ID 조건으로 묶어 조회한다. 읽지 못한 값은 단건 조회로 한 번 더 확인하고,
+ * 그래도 모르면 0으로 둔다(용량 표시는 참고값이다).
+ */
+private suspend fun queryPhotoSizesBytes(
+    context: android.content.Context,
+    uris: List<Uri>
+): Map<String, Long> = withContext(Dispatchers.IO) {
+    if (uris.isEmpty()) return@withContext emptyMap()
+    val idToUri = LinkedHashMap<Long, String>()
+    for (uri in uris.distinct()) {
+        val id = runCatching { ContentUris.parseId(uri) }.getOrNull()
+        if (id != null && id >= 0L) idToUri[id] = uri.toString()
+    }
+    val sizes = HashMap<String, Long>()
+    val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    for (ids in idToUri.keys.chunked(800)) {
+        val placeholders = ids.joinToString(",") { "?" }
+        runCatching {
+            context.contentResolver.query(
+                collection,
+                arrayOf(MediaStore.Images.Media._ID, MediaStore.MediaColumns.SIZE),
+                "${MediaStore.Images.Media._ID} IN ($placeholders)",
+                ids.map { it.toString() }.toTypedArray(),
+                null
+            )?.use { cursor ->
+                val idIndex = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                val sizeIndex = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                while (cursor.moveToNext()) {
+                    val uri = idToUri[cursor.getLong(idIndex)] ?: continue
+                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) sizes[uri] = cursor.getLong(sizeIndex)
+                }
+            }
+        }
+    }
+    uris.distinct().associate { uri ->
+        val key = uri.toString()
+        key to (sizes[key] ?: queryPhotoSizeBytes(context, uri))
+    }
+}
 
 private fun mediaNameExists(context: android.content.Context, displayName: String): Boolean {
     val cursor = context.contentResolver.query(

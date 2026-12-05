@@ -31,6 +31,19 @@ interface PhotoEditorDao {
     suspend fun getAllActiveEditedPhotos(status: String = PhotoStatus.ACTIVE): List<EditedPhotoEntity>
 
     /**
+     * 선택한 편집 앨범 경로들에 속한, 아직 살아 있는(ACTIVE) 편집본.
+     * "원본 정리"가 이 목록에서 `originalUri`를 모아 정리 대상을 계산한다.
+     */
+    @Query(
+        "SELECT * FROM edited_photos WHERE status = :status " +
+            "AND editedRelativePath IN (:albumPaths) ORDER BY createdAt DESC"
+    )
+    suspend fun getActiveEditedPhotosByAlbumPaths(
+        albumPaths: List<String>,
+        status: String = PhotoStatus.ACTIVE
+    ): List<EditedPhotoEntity>
+
+    /**
      * 앨범 이름 변경처럼 폴더 하나가 통째로 새 경로로 옮겨졌을 때,
      * 그 폴더에 있던 편집본들의 `editedRelativePath`를 한 번에 바꾼다.
      */

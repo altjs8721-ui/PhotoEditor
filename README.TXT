@@ -2338,13 +2338,78 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
 - mergedAlbumFolderName: 병합 대상 이름과 같을 때 접미사 없음, 다른 앨범과 겹칠 때 (2)/(3), 빈 이름
 - uniqueMediaFileName: 충돌 없음/_1/_2/확장자 없음
 
+10. 2026-12-05 추가: 앨범 사진 크게 보기(전체 화면 뷰어)
+
+배경
+- 앨범 상세(albumPhotos: 편집한 사진 / 업로드용 사진의 앨범)에서 썸네일을 탭해도 아무 동작이 없어서,
+  사진을 크게 띄워 확인하고 바로 재편집하거나 휴지통으로 보낼 방법이 없었다.
+
+1) 전체 화면 뷰어(AlbumPhotoViewer)
+- albumPhotos의 썸네일을 탭하면 검은 배경의 전체 화면 뷰어가 열린다. 시스템 뒤로가기와 상단 ‹ 둘 다
+  뷰어만 닫고 albumPhotos로 돌아온다(앨범 화면 상태는 그대로 유지).
+- 뷰어는 PhotoEditorApp의 루트에 오버레이로 그려지며, 편집 화면(inEditor)이 열리면 사라진다.
+- 상단 바(그라데이션 + statusBarsPadding)
+  · ‹ 닫기 / 현재 순서 "3 / 12" / 앨범 이름
+  · 파일명(한 줄, 넘치면 …)
+  · 해상도 · 용량 — photoInfoLabel(width, height, sizeBytes)로 "4000 × 3000 · 3.4 MB" 형태.
+    MediaStore SIZE → AssetFileDescriptor.length 순으로 용량을, BitmapFactory inJustDecodeBounds →
+    ImageDecoder 이미지 정보 순으로 해상도를 읽는다(readPhotoFileInfo). 확인할 수 없는 값은
+    "해상도 확인 불가" / "용량 확인 불가"로 안내한다.
+- 하단 바(그라데이션 + navigationBarsPadding): [재편집] [삭제] 두 버튼과 "삭제하면 기기 휴지통으로
+  이동합니다" 안내.
+- 사진을 한 번 탭하면 상/하단 바와 좌우 이동 버튼이 함께 사라져 사진만 보이고, 다시 탭하면 돌아온다.
+
+2) 좌우 넘기기·확대
+- androidx.compose.foundation HorizontalPager로 같은 앨범 사진을 순서대로 넘긴다(스와이프).
+  상단 순서 표시와 좌우 chevron-left / chevron-right 버튼도 같은 이동을 하며,
+  첫 사진에서는 이전 버튼이, 마지막 사진에서는 다음 버튼이 사라진다.
+- 두 손가락 핀치로 1~6배 확대/축소하고, 확대 상태에서는 한 손가락 드래그로 사진을 옮긴다
+  (graphicsLayer scale + translation). 확대한 사진이 화면 밖으로 지나치게 밀리지 않도록
+  ContentScale.Fit으로 그려진 실제 표시 크기 기준으로 이동 범위를 제한한다(clampPhotoOffset).
+- 더블탭하면 1배 ↔ 2.5배로 토글한다.
+- 확대 중에는 Pager의 userScrollEnabled를 끄고 한 손가락 이동을 사진 이동으로 소비한다.
+  확대 상태가 아니면 한 손가락 이동을 소비하지 않아 페이지 넘김 제스처가 그대로 동작한다.
+  (핀치 판별은 awaitEachGesture + calculateZoom/calculatePan, 탭·더블탭은 detectTapGestures)
+- 다른 사진으로 넘어가면 확대가 풀리고(settledPage 기준), 확대 상태에서 뒤로가기를 누르면
+  뷰어를 닫지 않고 확대만 먼저 푼다.
+- 고해상도 표시는 decodeBitmap(최대 2600px)로 읽고, ImageDecoder가 열지 못하는 포맷은
+  decodeSampledBitmap(inSampleSize)으로 대신 읽어 흰 화면/무한 로딩을 피한다.
+
+3) 재편집 연결
+- [재편집]을 누르면 뷰어를 닫고 그 사진 1장으로 편집기를 연다:
+  editorQueue = listOf(photo), editorIndex = 0, activeEditAlbumPath = album.relativePath.
+- activeEditAlbumPath를 앨범 경로로 두므로 저장하면 같은 앨범 폴더(Pictures/PhotoEditor/<앨범>/)에
+  기존 저장 규칙대로 <원본이름>_editNN 파일이 새로 생긴다(원본을 덮어쓰지 않는 기존 원칙 유지).
+- 편집을 저장하거나 종료하면 refreshPhotos()가 MediaStore를 다시 읽고 syncActiveAlbum()으로
+  열려 있던 앨범의 사진 목록까지 갱신한다.
+
+4) 삭제(휴지통 이동)
+- [삭제]는 기존 requestMoveToTrash(listOf(photo.uri))를 그대로 호출해 안드로이드 시스템 휴지통
+  확인창을 띄운다(Android 11 미만 안내 문구도 기존과 동일).
+- 이동이 끝나면 moveToTrashLauncher 쪽에서 refreshPhotos()/refreshTrash()를 수행하고,
+  refreshPhotos()가 syncActiveAlbum()으로 activeAlbum.photos를 다시 만들어 뷰어와 앨범 상세에서
+  해당 사진이 즉시 사라진다(빈 썸네일이 남지 않는다).
+- 뷰어는 페이지 수 변화를 감지해(LaunchedEffect(photos.size)) 현재 위치를 남은 사진 범위로 당기고,
+  마지막 사진까지 지워져 앨범이 비면 뷰어를 닫고 앨범 목록(편집한 사진 / 업로드용 사진)으로 돌아간다.
+
+5) 기존 기능 보존
+- LucideIcons.kt는 수정하지 않았다(기존 pencil-line·trash·chevron-left·chevron-right 사용).
+- 앨범 병합, 2단 슬림 선택 바, 뒤로가기 선택 해제, 표시 폴더 선택, 휴지통·복원 흐름은 그대로다.
+- 앨범 상세 상단에 "사진을 탭하면 크게 볼 수 있어요. 좌우로 넘겨 앨범 사진을 이어서 볼 수 있습니다."
+  안내 한 줄을 추가했다.
+- 뒤로가기 우선순위: 뷰어가 열려 있으면 뷰어 전용 BackHandler가 먼저 처리하고,
+  앱 공통 BackHandler는 showAlbumPhotoViewer가 false일 때만 동작한다.
+
+6) 단위 테스트(PhotoViewerInfoTest.kt, 6개)
+- photoInfoLabel: 해상도+용량 결합, KB 소수 한 자리, 용량 미상, 해상도 미상, 둘 다 미상, 음수 처리
+
 빌드·테스트 확인 (2026-12-05)
 
 - 환경: JDK 17.0.21.1, Android SDK(compileSdk/targetSdk 37)
 - `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest -Pandroid.builder.sdkDownload=false --max-workers=1`
-  → BUILD SUCCESSFUL (AlbumMergeTest 11/11, LucideIconsTest 9/9, ExampleUnitTest 1/1 통과)
+  → BUILD SUCCESSFUL (AlbumMergeTest 11/11, LucideIconsTest 9/9, PhotoViewerInfoTest 6/6, ExampleUnitTest 1/1 통과)
 - `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1`
-  → BUILD SUCCESSFUL (app-debug.apk 약 33.7MB). 남은 경고는 기존 ExifInterface deprecated 2건뿐이다.
+  → BUILD SUCCESSFUL (app-debug.apk 약 33.8MB). 남은 경고는 기존 ExifInterface deprecated 2건뿐이다.
 - 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
   1) 편집한 사진에서 앨범 2개를 길게 눌러 선택했을 때 하단 흰 바에 [이름 변경(비활성) | 병합(활성) | 용량]
      과 분리된 [삭제]가 한 줄에 잘리지 않고 들어가는지(360dp 화면 기준)
@@ -2359,3 +2424,18 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
   7) 같은 파일명이 두 앨범에 있을 때 _1이 붙어 둘 다 남는지
   8) 병합 완료 안내에 이동한 사진 수가 맞게 나오는지, 실패가 있으면 이유가 함께 표시되는지
   9) 업로드용 사진에서도 병합이 되고 Pictures/PhotoEditor/Upload/<이름>/로 모이는지
+
+크게 보기 뷰어 확인 포인트 (10번 항목)
+  10) 앨범 상세에서 썸네일을 탭했을 때 검은 배경 뷰어가 바로 열리고, 상단에 "현재 순서 / 전체 장수",
+      파일명, "가로 × 세로 · 용량"이 표시되는지(해상도·용량이 "확인 불가"로만 뜨지 않는지)
+  11) 좌우로 스와이프해 다음/이전 사진으로 넘어가고, 좌우 chevron 버튼도 같은 동작을 하는지,
+      첫 사진에서는 이전 버튼이, 마지막 사진에서는 다음 버튼이 사라지는지
+  12) 두 손가락으로 벌렸을 때 확대되고, 확대 상태에서 한 손가락으로 사진을 옮길 수 있는지,
+      더블탭으로 1배 ↔ 2.5배가 토글되는지, 확대한 채로 페이지가 넘어가 버리지 않는지
+  13) 사진을 한 번 탭하면 상/하단 바가 사라지고 다시 탭하면 돌아오는지
+  14) [재편집]을 누르면 그 사진 1장이 편집기로 열리고, 저장하면 같은 앨범에 _editNN 파일이 생기며
+      기존 편집본이 사라지지 않는지
+  15) [삭제]를 누르면 시스템 휴지통 확인창이 뜨고, 확인하면 뷰어와 앨범 상세에서 그 사진이 바로
+      사라지는지(빈 썸네일이 남지 않는지). 마지막 한 장을 지우면 앨범 목록으로 돌아가는지
+  16) 시스템 뒤로가기와 상단 ‹ 가 뷰어만 닫고 앨범 상세로 돌아오는지(앨범 목록까지 나가지 않는지),
+      확대 중 뒤로가기는 확대만 풀고 뷰어는 유지되는지

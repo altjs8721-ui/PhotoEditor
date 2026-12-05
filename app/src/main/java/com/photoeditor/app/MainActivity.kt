@@ -30,13 +30,20 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -86,6 +93,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -95,6 +103,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -213,6 +224,65 @@ private fun formatBytes(bytes: Long): String = when {
     bytes < 1024L * 1024L * 1024L -> String.format(Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024.0))
     else -> String.format(Locale.getDefault(), "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
 }
+
+// ---------------------------------------------------------------------------
+// 크게 보기 뷰어 보조 함수
+// ---------------------------------------------------------------------------
+
+/** 사진 파일의 해상도와 용량. 확인하지 못한 값은 0으로 둔다. */
+private data class PhotoFileInfo(val width: Int, val height: Int, val sizeBytes: Long)
+
+/**
+ * 뷰어 상단 정보 줄. 예) "4000 × 3000 · 3.4 MB"
+ * 확인할 수 없는 값은 임의의 수치 대신 안내 문구로 대신한다.
+ */
+internal fun photoInfoLabel(width: Int, height: Int, sizeBytes: Long): String {
+    val resolution = if (width > 0 && height > 0) "$width × $height" else "해상도 확인 불가"
+    val size = if (sizeBytes > 0L) formatBytes(sizeBytes) else "용량 확인 불가"
+    return "$resolution · $size"
+}
+
+/**
+ * MediaStore 항목에서 표시용 해상도와 파일 용량을 읽는다.
+ * BitmapFactory가 읽지 못하는 포맷(HEIC/HEIF 등)은 ImageDecoder의 이미지 정보로 크기를 확인한다.
+ */
+private suspend fun readPhotoFileInfo(context: android.content.Context, uri: Uri): PhotoFileInfo =
+    withContext(Dispatchers.IO) {
+        var sizeBytes = 0L
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) sizeBytes = cursor.getLong(0)
+            }
+        }
+        if (sizeBytes <= 0L) {
+            runCatching {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
+                    sizeBytes = descriptor.length
+                }
+            }
+        }
+        var width = 0
+        var height = 0
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeStream(input, null, options)
+                width = options.outWidth
+                height = options.outHeight
+            }
+        }
+        if (width <= 0 || height <= 0) {
+            runCatching {
+                ImageDecoder.decodeDrawable(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+                    width = info.size.width
+                    height = info.size.height
+                    // 크기만 필요하므로 디코딩은 1px로 끝낸다.
+                    decoder.setTargetSize(1, 1)
+                }
+            }
+        }
+        PhotoFileInfo(width, height, sizeBytes)
+    }
 
 private fun trashPhotoTypeIcon(relativePath: String): String {
     val path = relativePath.trim('/')
@@ -709,6 +779,9 @@ private fun PhotoEditorApp() {
     var mergeInProgress by remember { mutableStateOf(false) }
     var showDeleteAlbumDialog by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
+    // albumPhotos 썸네일을 탭하면 여는 전체 화면 크게 보기 뷰어
+    var showAlbumPhotoViewer by remember { mutableStateOf(false) }
+    var albumViewerStartIndex by remember { mutableIntStateOf(0) }
     var exitSaveRequested by remember { mutableStateOf(false) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var showGalleryCalendar by remember { mutableStateOf(false) }
@@ -858,11 +931,23 @@ private fun PhotoEditorApp() {
         return "$base$candidateName/"
     }
 
+    // 열려 있는 앨범 상세의 사진 목록을 최신 MediaStore 결과로 맞준다.
+    // (휴지통 이동·재편집 저장 후 빈 썸네일이 남지 않게 한다.)
+    // 앨범 목록을 만들 때와 같은 규칙으로 빈 RELATIVE_PATH를 기본 편집 폴더로 본다.
+    fun syncActiveAlbum(entries: List<PhotoEntry>) {
+        val album = activeAlbum ?: return
+        val updated = entries
+            .filter { it.relativePath.ifBlank { "${Environment.DIRECTORY_PICTURES}/PhotoEditor/" } == album.relativePath }
+            .sortedByDescending { it.date }
+        activeAlbum = album.copy(photos = updated)
+    }
+
     fun refreshPhotos() {
         scope.launch {
             val refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
             photos.clear()
             photos.addAll(refreshed)
+            syncActiveAlbum(refreshed)
         }
     }
 
@@ -1496,7 +1581,7 @@ private fun PhotoEditorApp() {
         else -> false
     }
     BackHandler(enabled = inEditor) { showExitDialog = true }
-    BackHandler(enabled = !inEditor && screen != "home") {
+    BackHandler(enabled = !inEditor && screen != "home" && !showAlbumPhotoViewer) {
         // 선택 모드에서는 화면을 나가기 전에 선택을 먼저 해제한다.
         if (clearSelectionStep()) return@BackHandler
         if (screen == "trashAlbumPhotos") selectedTrashUris.clear()
@@ -1530,6 +1615,7 @@ private fun PhotoEditorApp() {
                     val refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
                     photos.clear()
                     photos.addAll(refreshed)
+                    syncActiveAlbum(refreshed)
                 }
                 advanceEditorQueue()
             },
@@ -1545,6 +1631,7 @@ private fun PhotoEditorApp() {
                     val refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
                     photos.clear()
                     photos.addAll(refreshed)
+                    syncActiveAlbum(refreshed)
                 }
             },
             onExitSaveFailed = { message ->
@@ -2112,14 +2199,25 @@ private fun PhotoEditorApp() {
                                 Text("표시할 사진이 없어요.", color = Muted, fontSize = 14.sp)
                             }
                         } else {
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(3),
-                                modifier = Modifier.fillMaxSize(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                items(album.photos, key = { it.uri.toString() }) { photo ->
-                                    PhotoThumbnail(photo, null) { }
+                            Column(Modifier.fillMaxSize()) {
+                                Text(
+                                    "사진을 탭하면 크게 볼 수 있어요. 좌우로 넘겨 앨범 사진을 이어서 볼 수 있습니다.",
+                                    color = Muted, fontSize = 12.sp,
+                                    modifier = Modifier.padding(start = 2.dp, bottom = 8.dp)
+                                )
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(3),
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(album.photos.size, key = { album.photos[it].uri.toString() }) { index ->
+                                        val photo = album.photos[index]
+                                        PhotoThumbnail(photo, null) {
+                                            albumViewerStartIndex = index
+                                            showAlbumPhotoViewer = true
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2285,6 +2383,37 @@ private fun PhotoEditorApp() {
             }
         }
     }
+    // 앨범 사진 크게 보기(전체 화면 뷰어). 편집 화면이 열려 있으면 그쪽이 우선한다.
+    if (!inEditor && showAlbumPhotoViewer) {
+        val viewerAlbum = activeAlbum
+        if (viewerAlbum != null) {
+            AlbumPhotoViewer(
+                photos = viewerAlbum.photos,
+                initialIndex = albumViewerStartIndex,
+                albumName = viewerAlbum.name,
+                onClose = { showAlbumPhotoViewer = false },
+                onAlbumEmpty = {
+                    // 남은 사진이 없으면 앨범 상세 대신 앨범 목록으로 돌아간다.
+                    showAlbumPhotoViewer = false
+                    screen = if (viewerAlbum.relativePath.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/")) "uploadAlbums" else "editAlbums"
+                },
+                onEdit = { photo ->
+                    showAlbumPhotoViewer = false
+                    // 기존 편집기 진입 흐름과 같게 큐와 앨범 경로를 맞춰 연다.
+                    // 저장하면 같은 앨범 폴더 안에 새 편집본(_editNN)이 생긴다.
+                    editorQueue = listOf(photo)
+                    editorIndex = 0
+                    activeEditAlbumPath = viewerAlbum.relativePath
+                },
+                onDelete = { photo ->
+                    // 시스템 휴지통 이동 확인창을 띄운다. 완료되면 refreshPhotos가
+                    // activeAlbum을 갱신해 뷰어와 앨범 상세에서 같이 사라진다.
+                    requestMoveToTrash(listOf(photo.uri))
+                }
+            )
+        }
+    }
+
     if (showNewAlbumDialog) {
         AlertDialog(
             onDismissRequest = { showNewAlbumDialog = false; editorQueue = emptyList(); editorIndex = 0; activeEditAlbumPath = null },
@@ -3396,6 +3525,403 @@ private fun PhotoThumbnail(photo: PhotoEntry, selectedNumber: Int?, onClick: () 
     }
 }
 
+// ---------------------------------------------------------------------------
+// 앨범 사진 크게 보기(전체 화면 뷰어)
+// ---------------------------------------------------------------------------
+
+/**
+ * 뷰어 한 페이지의 확대/이동 상태.
+ * scale 1f에서 offset은 항상 0으로 돌려 두어 좌우 넘기기가 가능하게 한다.
+ */
+private class PhotoZoomState {
+    var scale by mutableFloatStateOf(1f)
+    var offsetX by mutableFloatStateOf(0f)
+    var offsetY by mutableFloatStateOf(0f)
+    val zoomed: Boolean get() = scale > 1.001f
+
+    fun reset() {
+        scale = 1f
+        offsetX = 0f
+        offsetY = 0f
+    }
+}
+
+/**
+ * 확대한 사진이 화면 밖으로 지나치게 밀려나지 않도록 이동 범위를 제한한다.
+ * ContentScale.Fit으로 그려지는 실제 표시 크기와 확대 배율로 경계를 계산한다.
+ */
+private fun clampPhotoOffset(zoom: PhotoZoomState, bitmap: Bitmap?, boxSize: IntSize) {
+    if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0 || boxSize.width <= 0 || boxSize.height <= 0) {
+        zoom.offsetX = 0f
+        zoom.offsetY = 0f
+        return
+    }
+    val fitScale = minOf(
+        boxSize.width.toFloat() / bitmap.width.toFloat(),
+        boxSize.height.toFloat() / bitmap.height.toFloat()
+    )
+    val maxX = ((bitmap.width * fitScale * zoom.scale) - boxSize.width).coerceAtLeast(0f) / 2f
+    val maxY = ((bitmap.height * fitScale * zoom.scale) - boxSize.height).coerceAtLeast(0f) / 2f
+    zoom.offsetX = zoom.offsetX.coerceIn(-maxX, maxX)
+    zoom.offsetY = zoom.offsetY.coerceIn(-maxY, maxY)
+}
+
+/**
+ * 앨범 안 사진 한 장을 화면에 꽉 차게 보여 주는 페이지.
+ * - 두 손가락 핀치: 1~6배 확대/축소와 이동
+ * - 더블탭: 1배와 2.5배 토글
+ * - 한 번 탭: 상/하단 바 보이기/숨기기
+ * - 확대 상태가 아니면 한 손가락 좌우 넘기기는 바깥 HorizontalPager에 넘긴다(소비하지 않는다).
+ */
+@Composable
+private fun ZoomablePhotoPage(
+    photo: PhotoEntry,
+    zoomResetSignal: Int,
+    onZoomedChange: (Boolean) -> Unit,
+    onTap: () -> Unit
+) {
+    val context = LocalContext.current
+    var bitmap by remember(photo.uri) { mutableStateOf<Bitmap?>(null) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val zoom = remember(photo.uri) { PhotoZoomState() }
+
+    LaunchedEffect(photo.uri) {
+        bitmap = null
+        // 화면에 보이는 만큼만 고해상도로 읽는다(원본이 수천만 화소여도 메모리 폭주를 막는다).
+        bitmap = withContext(Dispatchers.IO) {
+            decodeBitmap(context, photo.uri, 2600) ?: decodeSampledBitmap(context, photo.uri, 2600)
+        }
+    }
+    LaunchedEffect(zoomResetSignal) {
+        if (zoomResetSignal > 0) zoom.reset()
+    }
+    LaunchedEffect(zoom.scale) { onZoomedChange(zoom.zoomed) }
+
+    Box(
+        Modifier.fillMaxSize()
+            .onSizeChanged { boxSize = it }
+            .pointerInput(photo.uri) {
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onDoubleTap = {
+                        if (zoom.zoomed) {
+                            zoom.reset()
+                        } else {
+                            zoom.scale = 2.5f
+                            zoom.offsetX = 0f
+                            zoom.offsetY = 0f
+                            clampPhotoOffset(zoom, bitmap, boxSize)
+                        }
+                    }
+                )
+            }
+            .pointerInput(photo.uri) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount >= 2) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val nextScale = (zoom.scale * zoomChange).coerceIn(1f, 6f)
+                            if (nextScale <= 1.001f) {
+                                zoom.reset()
+                            } else {
+                                zoom.scale = nextScale
+                                zoom.offsetX += panChange.x
+                                zoom.offsetY += panChange.y
+                                clampPhotoOffset(zoom, bitmap, boxSize)
+                            }
+                            event.changes.forEach { it.consume() }
+                        } else if (zoom.zoomed) {
+                            // 확대 중에는 한 손가락 이동을 사진 이동으로 쓴다(페이지 넘김은 막혀 있다).
+                            val change = event.changes.firstOrNull { it.pressed }
+                            if (change != null) {
+                                val delta = change.positionChange()
+                                if (delta != Offset.Zero) {
+                                    zoom.offsetX += delta.x
+                                    zoom.offsetY += delta.y
+                                    clampPhotoOffset(zoom, bitmap, boxSize)
+                                    change.consume()
+                                }
+                            }
+                        }
+                        // 확대 상태가 아닐 때의 한 손가락 이동은 소비하지 않아 Pager가 페이지를 넘긴다.
+                        if (event.changes.none { it.pressed }) break
+                    }
+                }
+            }
+    ) {
+        val current = bitmap
+        if (current == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(
+                    Modifier.size(28.dp),
+                    color = Color.White.copy(alpha = 0.7f),
+                    strokeWidth = 2.dp
+                )
+            }
+        } else {
+            Image(
+                bitmap = current.asImageBitmap(),
+                contentDescription = photo.name,
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    scaleX = zoom.scale
+                    scaleY = zoom.scale
+                    translationX = zoom.offsetX
+                    translationY = zoom.offsetY
+                },
+                contentScale = ContentScale.Fit
+            )
+        }
+    }
+}
+
+@Composable
+private fun ViewerActionButton(
+    icon: String,
+    label: String,
+    modifier: Modifier = Modifier,
+    destructive: Boolean = false,
+    onClick: () -> Unit
+) {
+    val contentColor = if (destructive) Color(0xFFFFB4B4) else Color.White
+    Row(
+        modifier.fillMaxWidth().height(46.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White.copy(alpha = 0.14f))
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = label },
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        LucideIcon(icon, Modifier.size(18.dp), color = contentColor)
+        Spacer(Modifier.width(6.dp))
+        Text(label, color = contentColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/**
+ * albumPhotos의 사진 하나를 전체 화면으로 크게 보는 뷰어.
+ * 같은 앨범 안 사진을 좌우로 넘기고, 하단에서 재편집·휴지통 이동을 수행한다.
+ */
+/**
+ * LocalContext에서 실제 Activity를 찾는다(테마 래퍼로 감싸여 있을 수 있다).
+ * 뷰어처럼 배경이 검은 화면에서 상태바 아이콘 색을 바꿀 때 쓴다.
+ */
+private fun findHostActivity(context: android.content.Context): Activity? {
+    var current: android.content.Context? = context
+    while (current is android.content.ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
+}
+
+@Composable
+private fun AlbumPhotoViewer(
+    photos: List<PhotoEntry>,
+    initialIndex: Int,
+    albumName: String,
+    onClose: () -> Unit,
+    onAlbumEmpty: () -> Unit,
+    onEdit: (PhotoEntry) -> Unit,
+    onDelete: (PhotoEntry) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    // 사진이 지워지면 페이지 수가 바뀌므로 항상 최신 목록 크기를 읽는다.
+    val pageCount = rememberUpdatedState(photos.size)
+    val lastIndex = (photos.size - 1).coerceAtLeast(0)
+    val pagerState = rememberPagerState(initialPage = initialIndex.coerceIn(0, lastIndex)) { pageCount.value }
+    var chromeVisible by remember { mutableStateOf(true) }
+    var zoomed by remember { mutableStateOf(false) }
+    var zoomResetSignal by remember { mutableIntStateOf(0) }
+    var fileInfo by remember { mutableStateOf<PhotoFileInfo?>(null) }
+    var infoLoading by remember { mutableStateOf(true) }
+    val currentIndex = pagerState.currentPage.coerceIn(0, lastIndex)
+    val currentPhoto = photos.getOrNull(currentIndex)
+
+    // 검은 배경에서는 기본(어두운) 상태바·내비게이션바 아이콘이 보이지 않으므로 밝은 아이콘으로 바꾸고,
+    // 뷰어를 닫으면 원래 설정으로 되돌린다.
+    DisposableEffect(Unit) {
+        val activity = findHostActivity(context)
+        val window = activity?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, window.decorView) }
+        val previousStatus = controller?.isAppearanceLightStatusBars
+        val previousNavigation = controller?.isAppearanceLightNavigationBars
+        controller?.isAppearanceLightStatusBars = false
+        controller?.isAppearanceLightNavigationBars = false
+        onDispose {
+            if (previousStatus != null) controller.isAppearanceLightStatusBars = previousStatus
+            if (previousNavigation != null) controller.isAppearanceLightNavigationBars = previousNavigation
+        }
+    }
+
+    // 휴지통 이동으로 마지막 사진까지 사라지면 앨범 목록으로 돌아간다.
+    LaunchedEffect(photos.size) {
+        if (photos.isEmpty()) {
+            onAlbumEmpty()
+        } else if (pagerState.currentPage > photos.lastIndex) {
+            pagerState.scrollToPage(photos.lastIndex)
+        }
+    }
+    LaunchedEffect(currentPhoto?.uri) {
+        infoLoading = true
+        fileInfo = null
+        fileInfo = currentPhoto?.let { withContext(Dispatchers.IO) { readPhotoFileInfo(context, it.uri) } }
+        infoLoading = false
+    }
+    // 다른 사진으로 넘어가면 확대 상태를 풀어 다음 장도 전체가 보이게 한다.
+    LaunchedEffect(pagerState.settledPage) {
+        zoomed = false
+        zoomResetSignal++
+    }
+    BackHandler(enabled = true) {
+        if (zoomed) {
+            zoomed = false
+            zoomResetSignal++
+        } else {
+            onClose()
+        }
+    }
+
+    Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+                // 확대 중에는 페이지 넘김을 막아 두 손가락/한 손가락 이동이 사진 이동으로 쓰이게 한다.
+                userScrollEnabled = !zoomed
+            ) { page ->
+                val photo = photos.getOrNull(page)
+                if (photo != null) {
+                    ZoomablePhotoPage(
+                        photo = photo,
+                        zoomResetSignal = zoomResetSignal,
+                        onZoomedChange = { isZoomed -> if (page == currentIndex) zoomed = isZoomed },
+                        onTap = { chromeVisible = !chromeVisible }
+                    )
+                }
+            }
+
+            // 상단 정보 바: 순서 / 파일명 / 해상도·용량
+            AnimatedVisibility(
+                visible = chromeVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent)))
+                        .statusBarsPadding()
+                        .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 18.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(
+                            Modifier.size(40.dp).clip(CircleShape).clickable { onClose() }
+                                .semantics { contentDescription = "뷰어 닫기" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("‹", color = Color.White, fontSize = 32.sp)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "${currentIndex + 1} / ${photos.size}",
+                                    color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    albumName,
+                                    color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
+                            Text(
+                                currentPhoto?.name ?: "",
+                                color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                if (infoLoading) "정보 확인 중..."
+                                else fileInfo?.let { photoInfoLabel(it.width, it.height, it.sizeBytes) } ?: "정보 확인 불가",
+                                color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 좌우 이전/다음 버튼 (스와이프와 같은 동작)
+            AnimatedVisibility(
+                visible = chromeVisible && currentIndex > 0,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.CenterStart)
+            ) {
+                Box(
+                    Modifier.padding(start = 8.dp).size(40.dp).clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.4f))
+                        .clickable { scope.launch { pagerState.animateScrollToPage(currentIndex - 1) } }
+                        .semantics { contentDescription = "이전 사진" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    LucideIcon("chevron-left", Modifier.size(22.dp), color = Color.White)
+                }
+            }
+            AnimatedVisibility(
+                visible = chromeVisible && currentIndex < lastIndex,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.CenterEnd)
+            ) {
+                Box(
+                    Modifier.padding(end = 8.dp).size(40.dp).clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.4f))
+                        .clickable { scope.launch { pagerState.animateScrollToPage(currentIndex + 1) } }
+                        .semantics { contentDescription = "다음 사진" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    LucideIcon("chevron-right", Modifier.size(22.dp), color = Color.White)
+                }
+            }
+
+            // 하단 액션 바: 재편집 / 삭제(휴지통 이동)
+            AnimatedVisibility(
+                visible = chromeVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))))
+                        .navigationBarsPadding()
+                        .padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 12.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ViewerActionButton("pencil-line", "재편집", Modifier.weight(1f)) {
+                            currentPhoto?.let(onEdit)
+                        }
+                        ViewerActionButton("trash", "삭제", Modifier.weight(1f), destructive = true) {
+                            currentPhoto?.let(onDelete)
+                        }
+                    }
+                    if (currentPhoto != null) {
+                        Text(
+                            "삭제하면 기기 휴지통으로 이동합니다",
+                            color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp,
+                            modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun PhotoEditorScreen(
     photo: PhotoEntry,
@@ -4243,6 +4769,25 @@ private fun decodeBitmap(context: android.content.Context, uri: Uri, maxDimensio
         }
     }.getOrNull()
 }
+
+/**
+ * ImageDecoder가 열지 못하는 포맷을 위한 샘플링 디코딩 보조 함수.
+ * 부분 샘플링으로 화면 크기에 맞는 비트맵만 만든다.
+ */
+private fun decodeSampledBitmap(context: android.content.Context, uri: Uri, maxDimension: Int): Bitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, bounds)
+    }
+    var sampleSize = 1
+    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > maxDimension) sampleSize *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    context.contentResolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, options)
+    }
+}.getOrNull()
 
 private fun cropRatioValue(value: String?): Float = value?.split(":")?.let { parts ->
     if (parts.size == 2) (parts[0].toFloatOrNull() ?: 1f) / (parts[1].toFloatOrNull() ?: 1f) else 1f

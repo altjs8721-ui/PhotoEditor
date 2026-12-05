@@ -244,7 +244,7 @@ internal fun BackupScreen(
                     }
                 } else {
                     Button(onClick = ::start, enabled = selectedCount > 0, modifier = Modifier.align(Alignment.End)) {
-                        Text(if (selectedCount > 0) "$selectedCount개 앨범 백업" else "백업 시작")
+                        Text(if (selectedCount > 0) "${selectedCount}개 앨범 백업" else "백업 시작")
                     }
                 }
             }

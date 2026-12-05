@@ -978,9 +978,12 @@ private fun PhotoEditorApp() {
         showMergeAlbumsDialog = true
 
         val entries = photos.filter { it.relativePath in paths }
+        // EXIF GPS는 ACCESS_MEDIA_LOCATION 권한이 있어야 읽힌다(없으면 위치 칩을 만들 수 없다).
+        val hasLocationPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                context.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (entries.isEmpty()) {
             mergeAlbumDateHint = "촬영 날짜 정보 없음"
-            mergeAlbumLocationHint = "위치 정보 없음"
+            mergeAlbumLocationHint = if (hasLocationPermission) "위치 정보 없음" else "위치 권한 없음"
             return
         }
         scope.launch {
@@ -1000,11 +1003,17 @@ private fun PhotoEditorApp() {
             if (mergeAlbumNameField.text.isBlank() && summary.isNotBlank()) {
                 mergeAlbumNameField = TextFieldValue(summary, selection = TextRange(summary.length))
             }
-            val cities = withContext(Dispatchers.IO) {
-                detectAlbumCities(context, entries, MAX_MERGE_LOCATION_BUCKETS)
-            }
+            val cities = if (hasLocationPermission) {
+                withContext(Dispatchers.IO) {
+                    detectAlbumCities(context, entries, MAX_MERGE_LOCATION_BUCKETS)
+                }
+            } else emptyList()
             mergeAlbumLocationChips = cities
-            mergeAlbumLocationHint = if (cities.isEmpty()) "위치 정보 없음" else ""
+            mergeAlbumLocationHint = when {
+                cities.isNotEmpty() -> ""
+                !hasLocationPermission -> "위치 권한 없음"
+                else -> "위치 정보 없음"
+            }
         }
     }
 

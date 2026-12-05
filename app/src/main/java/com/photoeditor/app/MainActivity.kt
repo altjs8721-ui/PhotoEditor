@@ -2918,7 +2918,7 @@ private fun PhotoEditorApp() {
                                         verticalArrangement = Arrangement.spacedBy(7.dp)
                                     ) {
                                         BentoAlbumCover(album.photos, Modifier.fillMaxWidth().aspectRatio(if (wide) 1.8f else 1f))
-                                        Text(album.name, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(album.name, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                         Text("${album.photos.size}장", color = Muted, fontSize = 12.sp)
                                     }
                                 }
@@ -4666,9 +4666,7 @@ private fun EditorialHeader(
                 fontSize = 30.sp,
                 lineHeight = 33.sp,
                 letterSpacing = (-0.7).sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                fontWeight = FontWeight.Bold
             )
             if (subtitle.isNotBlank()) {
                 Spacer(Modifier.height(7.dp))
@@ -5180,7 +5178,7 @@ private fun AlbumPhotoViewer(
                 }
             }
 
-            // 사진 정보: 사진 아래 오른쪽 정렬(앨범명 / 파일명 / 해상도·용량).
+            // 사진 정보: 사진 아래 오른쪽 정렬(앨범명 / 해상도·용량).
             AnimatedVisibility(
                 visible = chromeVisible,
                 enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
@@ -5196,12 +5194,6 @@ private fun AlbumPhotoViewer(
                         Text(
                             albumName,
                             color = Muted, fontSize = 11.sp,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            currentPhoto.name,
-                            color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.height(2.dp))

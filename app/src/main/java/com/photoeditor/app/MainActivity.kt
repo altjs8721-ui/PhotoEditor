@@ -2723,6 +2723,10 @@ private fun PhotoEditorApp() {
                                     } else {
                                         null
                                     }
+                                    // 오른쪽 위 전체선택(check-check): 보이는 사진이 전부 선택되면 전체 해제,
+                                    // 하나라도 빠져 있으면 보이는 사진을 전부 선택한다.
+                                    val galleryAllVisibleSelected =
+                                        allVisibleSelected(selected, visibleGalleryPhotos.map { it.uri })
                                     EditorialHeader(
                                         title = "갤러리",
                                         subtitle = when {
@@ -2732,6 +2736,32 @@ private fun PhotoEditorApp() {
                                         },
                                         subtitleIcon = filterClearIcon
                                     ) {
+                                        Box(
+                                            Modifier.size(44.dp).clip(CircleShape)
+                                                .clickable(enabled = visibleGalleryPhotos.isNotEmpty()) {
+                                                    val next = toggleVisibleSelection(
+                                                        selected.toList(),
+                                                        visibleGalleryPhotos.map { it.uri }
+                                                    )
+                                                    selected.clear()
+                                                    selected.addAll(next)
+                                                }
+                                                .semantics {
+                                                    contentDescription =
+                                                        if (galleryAllVisibleSelected) "전체 선택 해제" else "전체 선택"
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            LucideIcon(
+                                                "check-check", Modifier.size(22.dp),
+                                                color = when {
+                                                    visibleGalleryPhotos.isEmpty() -> Muted.copy(alpha = 0.4f)
+                                                    galleryAllVisibleSelected -> Accent
+                                                    else -> Ink
+                                                }
+                                            )
+                                        }
+                                        Spacer(Modifier.width(2.dp))
                                         Box(
                                             Modifier.size(44.dp).clip(CircleShape)
                                                 .clickable { showGalleryCalendar = true }

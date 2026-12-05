@@ -334,6 +334,22 @@ internal data class EditState(val rotation: Int = 0, val flipX: Boolean = false,
     val changed: Boolean get() = rotation != 0 || flipX || flipY || kotlin.math.abs(tiltDegrees) > 0.01f || cropRatio != null || cropCircle
 }
 
+/** 편집 화면에서 시스템 뒤로가기를 눌렀을 때 할 일. */
+internal enum class EditorExitAction {
+    /** 현재 사진에 변경 사항이 없어 확인 없이 바로 편집을 끝낸다. */
+    EXIT,
+    /** 현재 사진의 변경 사항을 버릴지 물어본다. */
+    CONFIRM,
+    /** 저장 중에는 편집본이 깨지지 않도록 종료를 잠시 막는다. */
+    BLOCK_WHILE_SAVING
+}
+
+internal fun editorExitAction(dirty: Boolean, saving: Boolean): EditorExitAction = when {
+    saving -> EditorExitAction.BLOCK_WHILE_SAVING
+    dirty -> EditorExitAction.CONFIRM
+    else -> EditorExitAction.EXIT
+}
+
 /**
  * 한 번의 제스처(기울기 드래그·탭, 자르기 드래그)를 Undo 히스토리에 반영한 결과.
  *
@@ -828,10 +844,13 @@ private fun PhotoEditorApp() {
     var mergeInProgress by remember { mutableStateOf(false) }
     var showDeleteAlbumDialog by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
+    // 편집 화면의 현재 사진에 변경 사항이 있는지, 저장이 진행 중인지.
+    // 시스템 뒤로가기에서 확인 팝업 없이 나갈지 판단하는 데 쓴다.
+    var editorDirty by remember { mutableStateOf(false) }
+    var editorSaving by remember { mutableStateOf(false) }
     // albumPhotos 썸네일을 탭하면 여는 전체 화면 크게 보기 뷰어
     var showAlbumPhotoViewer by remember { mutableStateOf(false) }
     var albumViewerStartIndex by remember { mutableIntStateOf(0) }
-    var exitSaveRequested by remember { mutableStateOf(false) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var showGalleryCalendar by remember { mutableStateOf(false) }
     var galleryDateFilter by remember { mutableStateOf<GalleryDateFilter?>(null) }
@@ -1215,6 +1234,8 @@ private fun PhotoEditorApp() {
             editorQueue = emptyList()
             editorIndex = 0
             activeEditAlbumPath = null
+            editorDirty = false
+            editorSaving = false
         }
     }
 
@@ -1636,7 +1657,29 @@ private fun PhotoEditorApp() {
         }
         else -> false
     }
-    BackHandler(enabled = inEditor) { showExitDialog = true }
+    // 편집 화면을 닫고 갤러리 목록을 새로고침한다. 앞서 다른 사진을 [저장]해 기기에 편집본이
+    // 생겼을 수 있으므로, 변경 사항 없이 나갈 때도 목록을 다시 읽어 새 파일이 바로 보이게 한다.
+    fun exitEditorAndRefresh() {
+        editorQueue = emptyList()
+        editorIndex = 0
+        activeEditAlbumPath = null
+        editorDirty = false
+        editorSaving = false
+        scope.launch {
+            val refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
+            photos.clear()
+            photos.addAll(refreshed)
+            syncActiveAlbum(refreshed)
+        }
+    }
+    BackHandler(enabled = inEditor) {
+        when (editorExitAction(editorDirty, editorSaving)) {
+            EditorExitAction.EXIT -> exitEditorAndRefresh()
+            EditorExitAction.CONFIRM -> showExitDialog = true
+            EditorExitAction.BLOCK_WHILE_SAVING ->
+                infoMessage = "사진을 저장하는 중입니다. 잠시 후 다시 시도해 주세요."
+        }
+    }
     BackHandler(enabled = !inEditor && screen != "home" && !showAlbumPhotoViewer) {
         // 선택 모드에서는 화면을 나가기 전에 선택을 먼저 해제한다.
         if (clearSelectionStep()) return@BackHandler
@@ -1676,39 +1719,25 @@ private fun PhotoEditorApp() {
                 }
                 advanceEditorQueue()
             },
-            onRequestExit = { showExitDialog = true },
-            exitSaveRequested = exitSaveRequested,
-            onExitSaveComplete = { _ ->
-                // 편집 화면을 먼저 닫고 갤러리로 복귀한 뒤 목록을 새로고침한다.
-                editorQueue = emptyList()
-                editorIndex = 0
-                activeEditAlbumPath = null
-                exitSaveRequested = false
-                scope.launch {
-                    val refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
-                    photos.clear()
-                    photos.addAll(refreshed)
-                    syncActiveAlbum(refreshed)
-                }
-            },
-            onExitSaveFailed = { message ->
-                exitSaveRequested = false
-                infoMessage = message
-            },
+            onDirtyChanged = { editorDirty = it },
+            onSavingChanged = { editorSaving = it },
             onError = { infoMessage = it }
         )
         if (showExitDialog) {
             AlertDialog(
                 onDismissRequest = { showExitDialog = false },
-                title = { Text("편집을 종료할까요?") },
+                title = { Text("편집 모드를 종료할까요?") },
+                text = { Text("현재 사진의 변경사항은 저장되지 않습니다.") },
                 confirmButton = {
                     TextButton(onClick = {
                         showExitDialog = false
-                        exitSaveRequested = true
-                    }) { Text("저장") }
+                        exitEditorAndRefresh()
+                    }) {
+                        Text("저장 없이 종료", color = Color(0xFFC65C5C), fontWeight = FontWeight.SemiBold)
+                    }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showExitDialog = false }) { Text("취소") }
+                    TextButton(onClick = { showExitDialog = false }) { Text("계속 편집") }
                 }
             )
         }
@@ -4118,10 +4147,8 @@ private fun PhotoEditorScreen(
     onDelete: () -> Unit,
     batchAlbumPath: String?,
     onSaved: (String) -> Unit,
-    onRequestExit: () -> Unit,
-    exitSaveRequested: Boolean,
-    onExitSaveComplete: (String?) -> Unit,
-    onExitSaveFailed: (String) -> Unit,
+    onDirtyChanged: (Boolean) -> Unit,
+    onSavingChanged: (Boolean) -> Unit,
     onError: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -4156,36 +4183,9 @@ private fun PhotoEditorScreen(
     val cropCornerConverge = remember { Animatable(0f) }
     val state = history[historyIndex]
 
-    // 시스템 뒤로가기 확인창에서 '저장'을 선택한 경우,
-    // 현재 사진에 실제 변경 사항이 있을 때만 편집본을 저장하고 종료한다.
-    LaunchedEffect(exitSaveRequested) {
-        if (exitSaveRequested) {
-            if (saving) {
-                onExitSaveFailed("사진을 저장하는 중입니다. 잠시 후 다시 시도해 주세요.")
-            } else if (state == EditState()) {
-                // 변경되지 않은 현재 사진은 편집본을 만들지 않고 원본 그대로 둔다.
-                onExitSaveComplete(null)
-            } else {
-                val source = original
-                if (source == null) {
-                    onExitSaveFailed("원본 사진을 불러오는 중입니다. 잠시 후 다시 시도해 주세요.")
-                } else {
-                    saving = true
-                    val result = withContext(Dispatchers.IO) {
-                        saveEditedCopy(context, photo, source, state, batchAlbumPath)
-                    }
-                    saving = false
-                    if (result.isSuccess) {
-                        onExitSaveComplete(result.getOrThrow().relativePath)
-                    } else {
-                        onExitSaveFailed(
-                            "편집본 저장에 실패했습니다: ${result.exceptionOrNull()?.message ?: "알 수 없는 오류"}"
-                        )
-                    }
-                }
-            }
-        }
-    }
+    // 상위 화면(뒤로가기 처리)이 현재 사진의 변경 사항과 저장 진행 상태를 알 수 있도록 알린다.
+    LaunchedEffect(state.changed) { onDirtyChanged(state.changed) }
+    LaunchedEffect(saving) { onSavingChanged(saving) }
 
     val cropMode = activeTool == "crop" && state.cropRatio != null
     val baseState = state.copy(
@@ -4569,7 +4569,6 @@ private fun PhotoEditorScreen(
                 Text("$currentIndex / $totalCount", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.weight(1f))
                 IconAction("restore", enabled = state.changed, onClick = { update(EditState()) })
-                IconAction("x", enabled = true, onClick = onRequestExit)
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 val previewBitmap = currentBitmap

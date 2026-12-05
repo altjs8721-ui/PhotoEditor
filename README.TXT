@@ -2619,3 +2619,42 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
   4) 기울기 도구를 닫으면 프레임 밖이 잘린 채 저장 결과처럼 보이는지, 저장본과 구도가 같은지
   5) 반전을 누를 때마다 아이콘 기준선은 그대로 있고 좌우 꺾쇠만 반전 모션이 또렷하게 보이는지(450ms)
   6) 반전 직후 사진 좌우 반전과 저장 결과가 그대로인지, 반전 후 회전/자르기/기울기를 이어서 해도 문제가 없는지
+
+14. 2026-12-05 수정: 편집 화면 X 제거와 '저장 없이 종료'
+
+1) 편집 화면 상단 X 아이콘 제거 (PhotoEditorScreen)
+- 상단 바 오른쪽의 X(닫기) IconAction과 onRequestExit 호출부를 없앴다.
+- 함께 쓰이지 않게 된 onRequestExit / exitSaveRequested / onExitSaveComplete / onExitSaveFailed
+  파라미터와, 뒤로가기 팝업의 [저장]으로 편집본을 만들던 LaunchedEffect 블록을 정리했다.
+- 편집 화면을 나가는 길은 시스템 뒤로가기와 하단 [건너뛰기]로 남는다.
+
+2) 뒤로가기 시 변경 사항 유무에 따라 다르게 동작 (PhotoEditorApp / editorExitAction)
+- 편집 화면은 현재 사진의 편집 상태(EditState.changed)와 저장 진행 여부를
+  onDirtyChanged / onSavingChanged로 상위 화면에 알린다.
+- 뒤로가기 판단은 순수 함수 editorExitAction(dirty, saving)으로 분리했다(단위 테스트 대상).
+  - 변경 사항 없음 → 확인 팝업 없이 즉시 편집 모드를 종료한다.
+  - 변경 사항 있음 → 확인 팝업을 띄운다.
+    · 제목: "편집 모드를 종료할까요?"
+    · 본문: "현재 사진의 변경사항은 저장되지 않습니다."
+    · [계속 편집]: 팝업만 닫고 편집 화면에 남는다.
+    · [저장 없이 종료] (#C65C5C 경고색): 현재 사진의 편집 내용을 저장하지 않고 바로 종료한다.
+  - 저장 중 → 편집본이 깨지지 않도록 종료를 막고 "사진을 저장하는 중입니다. 잠시 후 다시 시도해 주세요."를 안내한다.
+- 종료는 exitEditorAndRefresh() 한 곳으로 모아, 편집 큐·앨범 경로를 비우고
+  queryDevicePhotos + syncActiveAlbum으로 갤러리 목록을 새로고침한다.
+  (앞서 다른 사진을 [저장]해 기기에 편집본이 생겼어도 바로 목록에 보이게 한다.)
+- 편집 큐의 마지막 사진을 저장·건너뛰기로 벗어날 때도 editorDirty/editorSaving을 초기화한다.
+
+3) 검증 (2026-12-05)
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL (AlbumMergeTest 11, DragSelectionTest 22, EditorExitTest 5, ExampleUnitTest 1,
+  LucideIconsTest 9, PhotoViewerInfoTest 6, TiltEditorTest 16 = 70/70)
+  EditorExitTest는 변경 없음/변경 있음/저장 중 4가지 조합과 EditState.changed 기준을 확인한다.
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL. 남은 경고는 기존 ExifInterface/Geocoder deprecated 경고뿐이다.
+- 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
+  1) 편집 화면 상단에 X가 없고, 오른쪽에는 초기화(restore) 아이콘만 있는지
+  2) 편집하지 않은 사진에서 뒤로가기를 누르면 팝업 없이 바로 이전 화면으로 돌아가는지
+  3) 회전·자르기 등을 한 뒤 뒤로가기를 누르면 "편집 모드를 종료할까요?" 팝업이 뜨고,
+     [계속 편집]은 편집 화면에 남으며 [저장 없이 종료]는 저장 없이 나가는지(새 편집본이 생기지 않는지)
+  4) 여러 장 연속 편집에서 앞 사진을 저장한 뒤 다음 사진을 저장 없이 나가도,
+     저장된 편집본이 갤러리·앨범 목록에 바로 보이는지

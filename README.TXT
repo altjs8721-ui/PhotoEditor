@@ -3342,3 +3342,45 @@ DB에 조용히 기록·동기화되도록 연결했다. 재편집 화면, ZIP �
   3) 5주짜리 달과 6주짜리 달을 오갈 때 팝업 높이가 흔들리지 않는지
   4) 시작일을 한 달에서 고르고 넘겨 다른 달에서 종료일을 골랐을 때 기간 조회가 맞는지, 띠가 이어지는지
   5) 사진이 있는 날에만 점이 찍히고, 1회 선택/조회·전체 보기·취소가 그대로인지
+
+============================================================
+[2026-12-06 사진 크게 보기 정보 배치: 사진 오른쪽 아래에 붙이기]
+============================================================
+
+1) 무엇을 고쳤나
+
+AlbumPhotoViewer에서 사진 정보(앨범명 / 해상도·용량)가 HorizontalPager 아래 Column에 있어,
+1:1·4:3처럼 위아래 여백이 남는 사진에서는 정보가 사진 바로 아래가 아니라 화면 맨 바닥
+(내비게이션 바 위)에 동떨어져 보였다. 정보를 화면 아래 고정 자리에서 빼서, 사진 바로 밑 여백의
+위쪽에 오른쪽 정렬로 붙였다.
+
+2) 배치 방법 (MainActivity.kt)
+
+- 사진 정보 두 줄을 ZoomablePhotoPage가 함께 그린다(albumName·infoVisible을 넘기고, 사진별로
+  readPhotoFileInfo를 직접 읽어 fileInfo를 채운다. 예전에는 뷰어가 현재 사진 것만 읽어 화면 아래에 그렸다).
+- BoxWithConstraints로 페이지 영역(maxWidth/maxHeight, navigationBarsPadding 제외)을 재고,
+  photoDisplayHeightDp(영역 폭, 영역 높이, bitmap.width, bitmap.height, 정보 줄 높이)로 사진이 그려질
+  높이를 정한다(순수 함수 → 단위 테스트 대상).
+  · 사진 높이 = min(영역 높이 - 정보 줄 높이, 영역 폭 × 사진 높이 / 사진 폭)
+    → 사진 비율은 그대로 두고 정보 줄 자리만 비운다.
+  · 정보 줄 높이는 실제 측정값(onSizeChanged)을 쓰고, 첫 프레임에는 52dp로 둔다.
+- 세로 Column(Arrangement.Center)에 [사진 칸(그 높이, fillMaxWidth)] + [정보 줄(오른쪽 정렬,
+  start/end 20dp, top 8dp)]을 넣어 사진과 정보가 한 덩어리로 세로 가운데에 놓인다. 그래서 정보는
+  항상 사진 바로 아래 오른쪽에 붙고, 9:16처럼 세로로 긴 사진에서도 잘리지 않는다.
+- 확대 이동 범위(clampPhotoOffset)의 기준 상자를 페이지 전체에서 사진이 그려지는 칸 크기로 바꿨다.
+- 정보는 상·하단 바가 보이고 확대 중이 아닐 때만 alpha로 보인다. 확대한 사진을 가리지 않는다.
+- 정보 자리는 항상 비워 두어, 한 번 탭으로 바를 껐다 켜도 사진 위치가 흔들리지 않는다.
+
+3) 검증 (2026-12-06, 이 작업 환경)
+
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest --max-workers=1
+  -Pandroid.builder.sdkDownload=false --offline` → BUILD SUCCESSFUL. 전체 300개 중 실패 0.
+  새 PhotoViewerLayoutTest 7개(1:1, 4:3, 3:4, 낮은 화면에서 9:16 높이 상한, 아주 낮은 영역에서
+  음수 없음, 사진 크기 미확인 시 남은 자리, 영역 0).
+- `JAVA_HOME=... sh gradlew assembleDebug --max-workers=1 -Pandroid.builder.sdkDownload=false --offline`
+  → BUILD SUCCESSFUL.
+- 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
+  1) 1:1·가로 사진에서 정보 두 줄이 화면 바닥이 아니라 사진 오른쪽 아래에 붙어 있는지
+  2) 9:16 세로 사진에서 정보가 잘리지 않고 사진 바로 아래(내비게이션 바 위)에 보이는지
+  3) 한 번 탭으로 상·하단 바를 껐다 켜도 사진 위치가 흔들리지 않고 정보가 함께 사라지고 나타나는지
+  4) 핀치로 확대하면 정보가 사라지고, 축소하면 다시 보이는지

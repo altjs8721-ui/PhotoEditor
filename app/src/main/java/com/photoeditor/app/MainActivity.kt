@@ -42,6 +42,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.IntentSenderRequest
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -4914,15 +4915,41 @@ private fun clampPhotoOffset(zoom: PhotoZoomState, bitmap: Bitmap?, boxSize: Int
 }
 
 /**
- * 앨범 안 사진 한 장을 화면에 꽉 차게 보여 주는 페이지.
+ * 크게 보기에서 사진을 ContentScale.Fit으로 그릴 때의 표시 높이(dp).
+ *
+ * 가로는 화면 폭을 다 쓰고, 세로는 [areaHeightDp]에서 사진 정보 줄([infoBlockDp])만큼을 비운
+ * 만큼까지만 쓴다. 그래서 1:1·4:3처럼 작은 사진은 원래 비율대로 가운데에 놓이고,
+ * 9:16처럼 세로로 긴 사진도 정보 줄과 겹치지 않게 사진 바로 아래에 정보가 붙는다.
+ * 사진 크기를 모르면 비워 둔 자리까지 가득 채운다.
+ */
+internal fun photoDisplayHeightDp(
+    areaWidthDp: Float,
+    areaHeightDp: Float,
+    photoWidth: Int,
+    photoHeight: Int,
+    infoBlockDp: Float
+): Float {
+    if (areaWidthDp <= 0f || areaHeightDp <= 0f) return 0f
+    val limit = (areaHeightDp - infoBlockDp).coerceAtLeast(0f)
+    if (photoWidth <= 0 || photoHeight <= 0) return limit
+    val fitHeight = areaWidthDp * photoHeight.toFloat() / photoWidth.toFloat()
+    return minOf(limit, fitHeight)
+}
+
+/**
+ * 앨범 안 사진 한 장을 화면에 크게 보여 주는 페이지.
  * - 두 손가락 핀치: 1~6배 확대/축소와 이동
  * - 더블탭: 1배와 2.5배 토글
  * - 한 번 탭: 상/하단 바 보이기/숨기기
  * - 확대 상태가 아니면 한 손가락 좌우 넘기기는 바깥 HorizontalPager에 넘긴다(소비하지 않는다).
+ * - 사진은 위아래 여백 사이의 가운데에 두고, 사진 정보(앨범명·해상도·용량)는
+ *   화면 맨 바닥이 아니라 사진 오른쪽 아래에 딱 붙여 보여 준다.
  */
 @Composable
 private fun ZoomablePhotoPage(
     photo: PhotoEntry,
+    albumName: String,
+    infoVisible: Boolean,
     zoomResetSignal: Int,
     onZoomedChange: (Boolean) -> Unit,
     onTap: () -> Unit
@@ -4930,6 +4957,10 @@ private fun ZoomablePhotoPage(
     val context = LocalContext.current
     var bitmap by remember(photo.uri) { mutableStateOf<Bitmap?>(null) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    // 사진 정보 두 줄의 실제 높이(px). 사진이 그려지는 높이를 정할 때 이만큼 비워 둔다.
+    var infoHeightPx by remember { mutableIntStateOf(0) }
+    var fileInfo by remember(photo.uri) { mutableStateOf<PhotoFileInfo?>(null) }
+    var infoLoading by remember(photo.uri) { mutableStateOf(true) }
     val zoom = remember(photo.uri) { PhotoZoomState() }
 
     LaunchedEffect(photo.uri) {
@@ -4939,14 +4970,25 @@ private fun ZoomablePhotoPage(
             decodeBitmap(context, photo.uri, 2600) ?: decodeSampledBitmap(context, photo.uri, 2600)
         }
     }
+    LaunchedEffect(photo.uri) {
+        infoLoading = true
+        fileInfo = null
+        fileInfo = withContext(Dispatchers.IO) { readPhotoFileInfo(context, photo.uri) }
+        infoLoading = false
+    }
     LaunchedEffect(zoomResetSignal) {
         if (zoomResetSignal > 0) zoom.reset()
     }
     LaunchedEffect(zoom.scale) { onZoomedChange(zoom.zoomed) }
 
+    // 사진을 확대하는 동안에는 정보 줄을 흐리게 지워 확대된 사진을 가리지 않게 한다.
+    val infoAlpha = animateFloatAsState(
+        targetValue = if (infoVisible) 1f else 0f,
+        label = "viewerInfoAlpha"
+    )
+
     Box(
         Modifier.fillMaxSize()
-            .onSizeChanged { boxSize = it }
             .pointerInput(photo.uri) {
                 detectTapGestures(
                     onTap = { onTap() },
@@ -5010,17 +5052,67 @@ private fun ZoomablePhotoPage(
                 )
             }
         } else {
-            Image(
-                bitmap = current.asImageBitmap(),
-                contentDescription = photo.name,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = zoom.scale
-                    scaleY = zoom.scale
-                    translationX = zoom.offsetX
-                    translationY = zoom.offsetY
-                },
-                contentScale = ContentScale.Fit
-            )
+            // 정보 줄이 사진 바로 아래에 붙도록, 사진이 그려질 높이를 먼저 계산해 그 높이의 칸만 쓴다.
+            // 사진은 그 칸 안에서 원래 비율대로 가운데에 놓이고, 정보 줄은 그 칸 바로 아래에 온다.
+            BoxWithConstraints(
+                Modifier.fillMaxSize().navigationBarsPadding(),
+                contentAlignment = Alignment.Center
+            ) {
+                val infoBlock = if (infoHeightPx > 0) {
+                    with(LocalDensity.current) { infoHeightPx.toDp() }
+                } else {
+                    52.dp
+                }
+                val photoHeight = photoDisplayHeightDp(
+                    areaWidthDp = maxWidth.value,
+                    areaHeightDp = maxHeight.value,
+                    photoWidth = current.width,
+                    photoHeight = current.height,
+                    infoBlockDp = infoBlock.value
+                ).dp
+                Column(
+                    Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth().height(photoHeight)
+                            .onSizeChanged { boxSize = it }
+                    ) {
+                        Image(
+                            bitmap = current.asImageBitmap(),
+                            contentDescription = photo.name,
+                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                scaleX = zoom.scale
+                                scaleY = zoom.scale
+                                translationX = zoom.offsetX
+                                translationY = zoom.offsetY
+                            },
+                            contentScale = ContentScale.Fit
+                        )
+                    }
+                    // 사진 정보: 사진 바로 밑 여백의 위쪽에 붙고 오른쪽 정렬(앨범명 / 해상도·용량).
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .onSizeChanged { infoHeightPx = it.height }
+                            .padding(start = 20.dp, end = 20.dp, top = 8.dp)
+                            .graphicsLayer { alpha = infoAlpha.value },
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Text(
+                            albumName,
+                            color = Muted, fontSize = 11.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            if (infoLoading) "정보 확인 중..."
+                            else fileInfo?.let { photoInfoLabel(it.width, it.height, it.sizeBytes) } ?: "정보 확인 불가",
+                            color = Muted, fontSize = 11.sp
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -5078,8 +5170,6 @@ private fun AlbumPhotoViewer(
     var chromeVisible by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
     var zoomResetSignal by remember { mutableIntStateOf(0) }
-    var fileInfo by remember { mutableStateOf<PhotoFileInfo?>(null) }
-    var infoLoading by remember { mutableStateOf(true) }
     val currentIndex = pagerState.currentPage.coerceIn(0, lastIndex)
     val currentPhoto = photos.getOrNull(currentIndex)
 
@@ -5106,12 +5196,6 @@ private fun AlbumPhotoViewer(
         } else if (pagerState.currentPage > photos.lastIndex) {
             pagerState.scrollToPage(photos.lastIndex)
         }
-    }
-    LaunchedEffect(currentPhoto?.uri) {
-        infoLoading = true
-        fileInfo = null
-        fileInfo = currentPhoto?.let { withContext(Dispatchers.IO) { readPhotoFileInfo(context, it.uri) } }
-        infoLoading = false
     }
     // 다른 사진으로 넘어가면 확대 상태를 풀어 다음 장도 전체가 보이게 한다.
     LaunchedEffect(pagerState.settledPage) {
@@ -5171,38 +5255,13 @@ private fun AlbumPhotoViewer(
                 if (photo != null) {
                     ZoomablePhotoPage(
                         photo = photo,
+                        albumName = albumName,
+                        // 정보는 상·하단 바가 보이고 확대 중이 아닐 때만 보인다.
+                        infoVisible = chromeVisible && !zoomed,
                         zoomResetSignal = zoomResetSignal,
                         onZoomedChange = { isZoomed -> if (page == currentIndex) zoomed = isZoomed },
                         onTap = { chromeVisible = !chromeVisible }
                     )
-                }
-            }
-
-            // 사진 정보: 사진 아래 오른쪽 정렬(앨범명 / 해상도·용량).
-            AnimatedVisibility(
-                visible = chromeVisible,
-                enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
-                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)
-            ) {
-                Column(
-                    Modifier.fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 14.dp),
-                    horizontalAlignment = Alignment.End
-                ) {
-                    if (currentPhoto != null) {
-                        Text(
-                            albumName,
-                            color = Muted, fontSize = 11.sp,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            if (infoLoading) "정보 확인 중..."
-                            else fileInfo?.let { photoInfoLabel(it.width, it.height, it.sizeBytes) } ?: "정보 확인 불가",
-                            color = Muted, fontSize = 11.sp
-                        )
-                    }
                 }
             }
         }

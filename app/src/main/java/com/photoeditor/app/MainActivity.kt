@@ -458,6 +458,33 @@ private fun hasFullGalleryReadAccess(context: android.content.Context): Boolean 
         context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
     }
 
+/**
+ * 모든 파일 접근 권한이 있을 때, 시스템 확인창 없이 MediaStore 행을 직접 휴지통으로 표시한다.
+ *
+ * MediaProvider(Android 11+)는 외부 앱이 넣은 DATE_EXPIRES를 지우고 IS_TRASHED 값만 보고
+ * 만료 시각(기본 30일)을 스스로 계산한다(`FileUtils.computeDateExpires`). 그래서 DATE_EXPIRES는
+ * 넣지 않고 IS_TRASHED = 1만 넣는다. 예외가 나거나 반영된 행이 0이면 그 항목만 실패로 돌려
+ * 기존 시스템 확인창(createTrashRequest) 경로로 넘긴다.
+ */
+private suspend fun attemptTrashDirectly(
+    context: android.content.Context,
+    uris: List<Uri>
+): List<DirectTrashAttempt<Uri>> = withContext(Dispatchers.IO) {
+    val resolver = context.contentResolver
+    // 모든 항목이 같은 값을 쓰므로 ContentValues는 한 번만 만든다(update는 값을 복사해 간다).
+    val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }
+    uris.map { uri ->
+        try {
+            DirectTrashAttempt(uri, updatedRows = resolver.update(uri, values, null, null))
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // SecurityException(정책상 거부), IllegalArgumentException(잘못된 열) 등은 실패로 모은다.
+            DirectTrashAttempt(uri, updatedRows = 0, error = e)
+        }
+    }
+}
+
 private suspend fun queryDevicePhotos(context: android.content.Context): List<PhotoEntry> =
     withContext(Dispatchers.IO) {
         val result = mutableListOf<PhotoEntry>()
@@ -866,6 +893,9 @@ private fun PhotoEditorApp() {
     // 원본 정리는 "원본" URI만 옮기므로 편집본 이력 상태를 건드리지 않는다(편집본은 계속 ACTIVE).
     var skipEditStatusAfterTrash by remember { mutableStateOf(false) }
     var trashSuccessMessage by remember { mutableStateOf<String?>(null) }
+    // 휴지통 이동이 진행 중인지(직접 이동 중이거나 시스템 확인창을 기다리는 중).
+    // 진행 중에는 refreshTrash()가 "삭제된 앨범" 기록을 정리하지 않게 막는다.
+    var trashRequestInFlight by remember { mutableStateOf(false) }
     var editorQueue by remember { mutableStateOf<List<PhotoEntry>>(emptyList()) }
     var editorIndex by remember { mutableIntStateOf(0) }
     var activeEditAlbumPath by remember { mutableStateOf<String?>(null) }
@@ -1098,7 +1128,7 @@ private fun PhotoEditorApp() {
                 trashedPhotos.clear()
                 trashedPhotos.addAll(found)
                 // Only prune on a successful, fully authorized query.
-                if (Environment.isExternalStorageManager() && hasFullGalleryReadAccess(context) && moveToTrashBatches.isEmpty()) {
+                if (Environment.isExternalStorageManager() && hasFullGalleryReadAccess(context) && moveToTrashBatches.isEmpty() && !trashRequestInFlight) {
                     val remainingPaths = found.map { it.relativePath }.toSet()
                     persistDeletedAlbumPaths(deletedAlbumPaths.intersect(remainingPaths))
                 }
@@ -1338,85 +1368,125 @@ private fun PhotoEditorApp() {
     }
 
     var moveToTrashLauncherRef: ManagedActivityResultLauncher<IntentSenderRequest, ActivityResult>? = null
+
+    // ---- 휴지통 이동 공통 처리 ----
+    // 시스템 확인창(createTrashRequest)으로 옮기는 경로와, 모든 파일 접근 권한으로 직접 옮기는
+    // 경로가 "이동 뒤 상태 갱신"을 똑같이 거치도록 한곳에 모았다.
+    // 직접 옮긴 뒤에도 편집 화면 다음 사진 이동·앨범 선택 해제·삭제 앨범 기록·이력 상태가
+    // 확인창 경로와 어긋나지 않아야 하기 때문이다.
+
+    /** 진행 중이던 이동 요청의 대기 상태를 모두 비운다. */
+    fun resetPendingTrashState() {
+        moveToTrashBatches = emptyList()
+        moveToTrashBatchIndex = 0
+        pendingAlbumTrashUris = emptyMap()
+        advanceEditorAfterTrash = false
+        clearAlbumSelectionAfterTrash = false
+        skipEditStatusAfterTrash = false
+        trashSuccessMessage = null
+        trashRequestInFlight = false
+    }
+
+    /** 실제로 휴지통에 들어간 URI들의 공통 후처리(이력 상태, 앨범 삭제 기록). */
+    fun applyTrashedUris(completedUris: Set<Uri>) {
+        if (completedUris.isEmpty()) return
+        // 시스템 휴지통으로 실제 이동된 뒤에만 상태를 TRASHED로 바꾼다.
+        // 편집본이 아닌 URI는 DB에 행이 없으므로 그냥 실제로 바뀌는 행이 없다(무해).
+        // 원본 정리는 옮기는 URI가 "원본"이라 편집본 이력을 그대로 두어야 하므로 건너뛴다.
+        if (!skipEditStatusAfterTrash) {
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    EditHistoryStore.updateStatus(
+                        context,
+                        completedUris.map { it.toString() },
+                        PhotoStatus.TRASHED
+                    )
+                }
+            }
+        }
+        val remaining = pendingAlbumTrashUris.mapValues { (_, uris) -> uris - completedUris }
+        val completedPaths = remaining.filterValues { it.isEmpty() }.keys
+        persistDeletedAlbumPaths(deletedAlbumPaths + completedPaths)
+        pendingAlbumTrashUris = remaining.filterValues { it.isNotEmpty() }
+    }
+
+    /** 모든 항목이 끝난 뒤의 정리(편집 화면 다음 사진, 앨범 선택 해제, 목록 새로고침, 안내 문구). */
+    fun finishTrashRequest() {
+        val shouldAdvance = advanceEditorAfterTrash
+        val shouldClearAlbumSelection = clearAlbumSelectionAfterTrash
+        val successMessage = trashSuccessMessage
+        resetPendingTrashState()
+        // 앨범 상세에서 고른 사진이 휴지통으로 넘어갔으니 선택을 비운다.
+        albumSelectedUris.clear()
+        refreshPhotos()
+        refreshTrash()
+        if (shouldAdvance && editorQueue.isNotEmpty()) advanceEditorQueue()
+        if (shouldClearAlbumSelection) {
+            albumManagementMode = false
+            selectedAlbumPaths.clear()
+        }
+        successMessage?.let { infoMessage = it }
+    }
+
+    /** 사용자가 시스템 확인창을 취소했다. 옮기지 못한 항목은 "복원된 항목" 목록에 그대로 둔다. */
+    fun cancelTrashRequest() {
+        restoredRetrashedUris = restoredRetrashedUris - moveToTrashBatches.flatten().toSet()
+        resetPendingTrashState()
+        refreshTrash()
+    }
+
+    /** 확인창을 띄우지도 못하고 중간에 실패했다(요청 생성 실패 등). */
+    fun abortTrashRequest(batches: List<List<Uri>>, message: String) {
+        restoredRetrashedUris = restoredRetrashedUris - batches.flatten().toSet()
+        resetPendingTrashState()
+        infoMessage = message
+        refreshPhotos()
+        refreshTrash()
+    }
+
+    /** 시스템 확인창 경로로 이동을 시작한다(권한이 없거나 직접 이동이 막힌 항목만 넘어온다). */
+    fun launchSystemTrashRequest(requestUris: List<Uri>) {
+        val batches = trashRequestBatches(requestUris)
+        if (batches.isEmpty()) {
+            finishTrashRequest()
+            return
+        }
+        moveToTrashBatches = batches
+        moveToTrashBatchIndex = 0
+        trashRequestInFlight = true
+        runCatching {
+            val request = MediaStore.createTrashRequest(context.contentResolver, batches.first(), true)
+            moveToTrashLauncherRef?.launch(IntentSenderRequest.Builder(request.intentSender).build())
+        }.onFailure {
+            abortTrashRequest(batches, "휴지통으로 이동하지 못했습니다: ${it.message ?: "알 수 없는 오류"}")
+        }
+    }
+
+    /** 시스템 확인창 결과 처리. 한 묶음이 끝나면 다음 묶음을 띄우거나 마무리한다. */
+    fun handleTrashResult(resultCode: Int) {
+        if (resultCode != Activity.RESULT_OK) {
+            cancelTrashRequest()
+            return
+        }
+        applyTrashedUris(moveToTrashBatches.getOrNull(moveToTrashBatchIndex).orEmpty().toSet())
+        val nextIndex = moveToTrashBatchIndex + 1
+        if (nextIndex >= moveToTrashBatches.size) {
+            finishTrashRequest()
+            return
+        }
+        moveToTrashBatchIndex = nextIndex
+        runCatching {
+            val request = MediaStore.createTrashRequest(context.contentResolver, moveToTrashBatches[nextIndex], true)
+            moveToTrashLauncherRef?.launch(IntentSenderRequest.Builder(request.intentSender).build())
+        }.onFailure {
+            abortTrashRequest(moveToTrashBatches, "휴지통으로 이동하지 못했습니다: ${it.message ?: "알 수 없는 오류"}")
+        }
+    }
+
     val moveToTrashLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val completedUris = moveToTrashBatches.getOrNull(moveToTrashBatchIndex).orEmpty().toSet()
-            // 시스템 휴지통으로 실제 이동된 뒤에만 상태를 TRASHED로 바꾼다.
-            // 편집본이 아닌 URI는 DB에 행이 없으므로 그냥 실제로 바뀌는 행이 없다(무해).
-            // 원본 정리는 옮기는 URI가 "원본"이라 편집본 이력을 그대로 두어야 하므로 건너뛴다.
-            if (completedUris.isNotEmpty() && !skipEditStatusAfterTrash) {
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        EditHistoryStore.updateStatus(
-                            context,
-                            completedUris.map { it.toString() },
-                            PhotoStatus.TRASHED
-                        )
-                    }
-                }
-            }
-            val remaining = pendingAlbumTrashUris.mapValues { (_, uris) -> uris - completedUris }
-            val completedPaths = remaining.filterValues { it.isEmpty() }.keys
-            persistDeletedAlbumPaths(deletedAlbumPaths + completedPaths)
-            pendingAlbumTrashUris = remaining.filterValues { it.isNotEmpty() }
-            val nextIndex = moveToTrashBatchIndex + 1
-            if (nextIndex < moveToTrashBatches.size) {
-                moveToTrashBatchIndex = nextIndex
-                runCatching {
-                    val request = MediaStore.createTrashRequest(
-                        context.contentResolver,
-                        moveToTrashBatches[nextIndex],
-                        true
-                    )
-                    moveToTrashLauncherRef?.launch(IntentSenderRequest.Builder(request.intentSender).build())
-                }.onFailure {
-                    restoredRetrashedUris = restoredRetrashedUris - moveToTrashBatches.flatten().toSet()
-                    moveToTrashBatches = emptyList()
-                    pendingAlbumTrashUris = emptyMap()
-                    advanceEditorAfterTrash = false
-                    clearAlbumSelectionAfterTrash = false
-                    skipEditStatusAfterTrash = false
-                    trashSuccessMessage = null
-                    infoMessage = "휴지통으로 이동하지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
-                    refreshPhotos()
-                    refreshTrash()
-                }
-            } else {
-                val shouldAdvance = advanceEditorAfterTrash
-                val shouldClearAlbumSelection = clearAlbumSelectionAfterTrash
-                val successMessage = trashSuccessMessage
-                moveToTrashBatches = emptyList()
-                pendingAlbumTrashUris = emptyMap()
-                moveToTrashBatchIndex = 0
-                advanceEditorAfterTrash = false
-                clearAlbumSelectionAfterTrash = false
-                skipEditStatusAfterTrash = false
-                trashSuccessMessage = null
-                // 앨범 상세에서 고른 사진이 휴지통으로 넘어갔으니 선택을 비운다.
-                albumSelectedUris.clear()
-                refreshPhotos()
-                refreshTrash()
-                if (shouldAdvance && editorQueue.isNotEmpty()) advanceEditorQueue()
-                if (shouldClearAlbumSelection) {
-                    albumManagementMode = false
-                    selectedAlbumPaths.clear()
-                }
-                successMessage?.let { infoMessage = it }
-            }
-        } else {
-            // 사용자가 시스템 확인창을 취소하면 "복원된 항목" 목록에 그대로 남긴다.
-            restoredRetrashedUris = restoredRetrashedUris - moveToTrashBatches.flatten().toSet()
-            moveToTrashBatches = emptyList()
-            pendingAlbumTrashUris = emptyMap()
-            moveToTrashBatchIndex = 0
-            advanceEditorAfterTrash = false
-            clearAlbumSelectionAfterTrash = false
-            skipEditStatusAfterTrash = false
-            trashSuccessMessage = null
-            refreshTrash()
-        }
+        handleTrashResult(result.resultCode)
     }
     moveToTrashLauncherRef = moveToTrashLauncher
 
@@ -1593,31 +1663,47 @@ private fun PhotoEditorApp() {
     }
     permanentDeleteLauncherRef = permanentDeleteLauncher
 
+    /**
+     * 사진(URI)들을 시스템 휴지통으로 보낸다.
+     *
+     * 모든 파일 접근 권한(MANAGE_EXTERNAL_STORAGE)이 있으면 시스템 확인창 없이 MediaStore를
+     * 직접 고쳐 바로 옮기고, 권한이 없거나 OS 정책상 직접 수정이 막힌 항목만 모아 기존
+     * 확인창(createTrashRequest) 흐름으로 넘긴다. 두 경로 모두 [finishTrashRequest]에서
+     * 같은 후처리를 거친다.
+     */
     fun requestMoveToTrash(uris: List<Uri>, advanceEditor: Boolean = false, clearAlbumSelection: Boolean = false, deletedAlbums: List<PhotoAlbum> = emptyList(), skipEditHistoryUpdate: Boolean = false, successMessage: String? = null) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+        val route = trashRouteFor(Build.VERSION.SDK_INT, Environment.isExternalStorageManager())
+        if (route == TrashRoute.UNSUPPORTED) {
             infoMessage = "시스템 휴지통은 Android 11 이상에서 지원됩니다. 사진은 삭제하지 않았습니다."
             return
         }
-        val batches = uris.distinct().chunked(2000)
-        if (batches.isEmpty()) return
+        val targets = uris.distinct()
+        if (targets.isEmpty()) return
+        resetPendingTrashState()
         pendingAlbumTrashUris = deletedAlbums.associate { it.relativePath to it.photos.map(PhotoEntry::uri).toSet() }.filterValues { it.isNotEmpty() }
-        moveToTrashBatches = batches
-        moveToTrashBatchIndex = 0
         advanceEditorAfterTrash = advanceEditor
         clearAlbumSelectionAfterTrash = clearAlbumSelection
         skipEditStatusAfterTrash = skipEditHistoryUpdate
         trashSuccessMessage = successMessage
-        runCatching {
-            val request = MediaStore.createTrashRequest(context.contentResolver, batches.first(), true)
-            moveToTrashLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
-        }.onFailure {
-            moveToTrashBatches = emptyList()
-            pendingAlbumTrashUris = emptyMap()
-            advanceEditorAfterTrash = false
-            clearAlbumSelectionAfterTrash = false
-            skipEditStatusAfterTrash = false
-            trashSuccessMessage = null
-            infoMessage = "휴지통으로 이동하지 못했습니다: ${it.message ?: "알 수 없는 오류"}"
+        trashRequestInFlight = true
+        if (route == TrashRoute.SYSTEM_REQUEST) {
+            launchSystemTrashRequest(targets)
+            return
+        }
+        // 권한이 있어도 일부 항목은 OS 정책으로 막힐 수 있으므로, 실패한 항목만 모아 확인창으로 넘긴다.
+        scope.launch {
+            val attempts = attemptTrashDirectly(context, targets)
+            val outcome = classifyDirectTrash(attempts)
+            applyTrashedUris(outcome.succeeded.toSet())
+            if (outcome.fallback.isEmpty()) {
+                finishTrashRequest()
+            } else {
+                if (outcome.succeeded.isNotEmpty()) {
+                    // 일부만 바로 옮겨졌을 때는 왜 확인창이 뜨는지 한 줄로 알려 준다.
+                    infoMessage = directTrashFailureMessage(attempts.filterNot { it.isSuccess }.map { it.error })
+                }
+                launchSystemTrashRequest(outcome.fallback)
+            }
         }
     }
 

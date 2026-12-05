@@ -23,9 +23,13 @@ import com.photoeditor.app.data.EditRecipeJson
 import com.photoeditor.app.data.EditedPhotoEntity
 import com.photoeditor.app.data.ORIGINAL_CLEANUP_EMPTY_MESSAGE
 import com.photoeditor.app.data.PhotoStatus
+import com.photoeditor.app.data.ReeditLoadPlan
+import com.photoeditor.app.data.editFileExtension
 import com.photoeditor.app.data.originalCleanupAlbumLabel
 import com.photoeditor.app.data.originalCleanupSuccessMessage
 import com.photoeditor.app.data.planCleanupCandidates
+import com.photoeditor.app.data.planReeditLoad
+import com.photoeditor.app.data.reeditOutputMime
 import com.photoeditor.app.data.resolveCleanupPlan
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -601,11 +605,23 @@ class MainActivity : ComponentActivity() {
 }
 
 private const val PHOTO_EDITOR_FOLDER = "Pictures/PhotoEditor"
+private const val PHOTO_EDITOR_UPLOAD_FOLDER = "Pictures/PhotoEditor/Upload"
 
 // 앱이 만드는 편집본·업로드본 폴더는 갤러리와 폴더 선택 목록에서 항상 제외한다.
 private fun isPhotoEditorFolderPath(path: String): Boolean {
     val normalized = path.trim('/')
     return normalized == PHOTO_EDITOR_FOLDER || normalized.startsWith("$PHOTO_EDITOR_FOLDER/")
+}
+
+/**
+ * 편집본을 담는 편집 앨범(업로드용 앨범 제외)인지.
+ * 이 폴더의 사진은 앱이 만든 편집본이라, 편집 화면에 다시 올리면 재편집(제자리 수정)이다.
+ */
+private fun isReeditAlbumPath(relativePath: String?): Boolean {
+    val normalized = relativePath?.trim('/') ?: return false
+    return normalized.startsWith("$PHOTO_EDITOR_FOLDER/") &&
+            normalized != PHOTO_EDITOR_UPLOAD_FOLDER &&
+            !normalized.startsWith("$PHOTO_EDITOR_UPLOAD_FOLDER/")
 }
 
 private fun galleryFolderPath(relativePath: String): String = relativePath.trim('/')
@@ -903,6 +919,9 @@ private fun PhotoEditorApp() {
     var editorQueue by remember { mutableStateOf<List<PhotoEntry>>(emptyList()) }
     var editorIndex by remember { mutableIntStateOf(0) }
     var activeEditAlbumPath by remember { mutableStateOf<String?>(null) }
+    // 재편집 모드: 편집 큐의 사진들이 "이미 편집 앨범에 있는 편집본"이다.
+    // 앨범명을 묻지 않고, [저장]은 새 편집본을 만들지 않고 그 편집본 파일만 교체한다.
+    var editorReeditMode by remember { mutableStateOf(false) }
     var pendingAlbumName by remember { mutableStateOf("") }
     var pendingAlbumNameField by remember { mutableStateOf(TextFieldValue("")) }
     var pendingAlbumDateLabel by remember { mutableStateOf("") }
@@ -1042,6 +1061,8 @@ private fun PhotoEditorApp() {
     suspend fun showAlbumSetup(queue: List<PhotoEntry>) {
         editorQueue = queue
         editorIndex = 0
+        // 갤러리에서 고른 사진을 새 편집 앨범으로 만드는 흐름은 재편집이 아니다.
+        editorReeditMode = false
         val (name, dateLabel) = resolveAlbumDateInfo(queue)
         pendingAlbumName = name
         pendingAlbumNameField = TextFieldValue(name, selection = TextRange(name.length))
@@ -1061,6 +1082,7 @@ private fun PhotoEditorApp() {
                 } else {
                     editorQueue = queue
                     editorIndex = 0
+                    editorReeditMode = false
                     val (name, dateLabel) = resolveAlbumDateInfo(queue)
                     pendingAlbumName = name
                     pendingAlbumNameField = TextFieldValue(name, selection = TextRange(name.length))
@@ -1366,9 +1388,32 @@ private fun PhotoEditorApp() {
             editorQueue = emptyList()
             editorIndex = 0
             activeEditAlbumPath = null
+            editorReeditMode = false
             editorDirty = false
             editorSaving = false
         }
+    }
+
+    /**
+     * 편집 앨범에서 고른 앨범들에 들어 있는 편집본을 순서대로 편집 화면에 올린다(재편집).
+     * 새 앨범명을 묻지 않고, 각 사진의 [저장]은 그 편집본 파일만 교체한다.
+     */
+    fun startReeditAlbums(paths: List<String>) {
+        // 앨범 상세와 같은 순서(날짜 최신순)로, 고른 앨범 순서대로 큐를 만든다.
+        val queue = paths
+            .flatMap { path -> photos.filter { it.relativePath == path }.sortedByDescending { it.date } }
+            .distinctBy { it.uri }
+        if (queue.isEmpty()) {
+            infoMessage = "재편집할 편집본이 없습니다."
+            return
+        }
+        albumManagementMode = false
+        selectedAlbumPaths.clear()
+        editorReeditMode = true
+        editorQueue = queue
+        editorIndex = 0
+        // 재편집은 기존 편집 앨범 안에서 고치므로 배치용 새 앨범을 만들지 않는다.
+        activeEditAlbumPath = null
     }
 
     var moveToTrashLauncherRef: ManagedActivityResultLauncher<IntentSenderRequest, ActivityResult>? = null
@@ -1950,6 +1995,7 @@ private fun PhotoEditorApp() {
         editorQueue = emptyList()
         editorIndex = 0
         activeEditAlbumPath = null
+        editorReeditMode = false
         editorDirty = false
         editorSaving = false
         scope.launch {
@@ -1991,13 +2037,15 @@ private fun PhotoEditorApp() {
             photo = editorQueue[editorIndex],
             currentIndex = editorIndex + 1,
             totalCount = editorQueue.size,
+            reedit = editorReeditMode,
             onSkip = { advanceEditorQueue() },
             onDelete = {
                 requestMoveToTrash(listOf(editorQueue[editorIndex].uri), advanceEditor = true)
             },
             batchAlbumPath = activeEditAlbumPath,
             onSaved = { savedAlbumPath ->
-                if (activeEditAlbumPath == null) activeEditAlbumPath = savedAlbumPath
+                // 재편집은 기존 편집본을 제자리에서 교체했을 뿐이라, 배치 앨범 경로를 새로 잡지 않는다.
+                if (!editorReeditMode && activeEditAlbumPath == null) activeEditAlbumPath = savedAlbumPath
                 // Refresh MediaStore after each successful save so the new edit appears immediately.
                 scope.launch {
                     val refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
@@ -2145,9 +2193,11 @@ private fun PhotoEditorApp() {
                             val queue = albumForBar?.photos?.filter { it.uri in albumSelectedUris }.orEmpty()
                             if (queue.isNotEmpty()) {
                                 albumSelectedUris.clear()
+                                // 편집 앨범의 편집본을 고른 편집은 재편집(제자리 교체)이다.
+                                editorReeditMode = isReeditAlbumPath(albumForBar?.relativePath)
                                 editorQueue = queue
                                 editorIndex = 0
-                                activeEditAlbumPath = albumForBar?.relativePath
+                                activeEditAlbumPath = if (editorReeditMode) null else albumForBar?.relativePath
                             }
                         }
                     }
@@ -2302,6 +2352,8 @@ private fun PhotoEditorApp() {
                                         onClick = {
                                             showAlbumOverflowMenu = false
                                             when (action) {
+                                                AlbumOverflowAction.REEDIT ->
+                                                    startReeditAlbums(selectedAlbumPaths.toList())
                                                 AlbumOverflowAction.BACKUP -> {
                                                     backupInitialPaths = selectedAlbumPaths.toSet()
                                                     backupStartsOnHistory = false
@@ -2956,10 +3008,12 @@ private fun PhotoEditorApp() {
                 onEdit = { photo ->
                     showAlbumPhotoViewer = false
                     // 기존 편집기 진입 흐름과 같게 큐와 앨범 경로를 맞춰 연다.
-                    // 저장하면 같은 앨범 폴더 안에 새 편집본(_editNN)이 생긴다.
+                    // 편집 앨범(편집본)에서 열면 같은 편집본을 제자리에서 교체하는 재편집이고,
+                    // 업로드용 앨범에서 열면 지금까지처럼 그 앨범 폴더에 새 편집본(_editNN)이 생긴다.
+                    editorReeditMode = isReeditAlbumPath(viewerAlbum.relativePath)
                     editorQueue = listOf(photo)
                     editorIndex = 0
-                    activeEditAlbumPath = viewerAlbum.relativePath
+                    activeEditAlbumPath = if (editorReeditMode) null else viewerAlbum.relativePath
                 },
                 onDelete = { photo ->
                     // 시스템 휴지통 이동 확인창을 띄운다. 완료되면 refreshPhotos가
@@ -4836,12 +4890,18 @@ private fun ratioStateLabel(display: String): String = when (display) {
  * - 전경 레이어: 같은 사진을 크롭 박스(또는 원형)로 클리핑해 원래 색감으로
  * 그래서 박스 바깥으로 밀려난 부분은 언제나 어둡고, 박스 안쪽은 항상 원본 색감이며,
  * 기울기를 돌려도 사진이 자동으로 확대(커버 배율)되어 박스 안에 빈 모서리가 생기지 않는다.
+ *
+ * [reedit]가 true면 이미 편집 앨범에 있는 편집본을 다시 고치는 중이다. 이때는 Room DB 이력으로
+ * 원본과 저장된 편집 설정을 찾아([planReeditLoad]) 원본 전체를 기준으로 열고,
+ * 원본이 없으면 편집본 자체를 0°에서 연다(상단 `image-off` 아이콘으로 알림). [저장]은 새 편집본을
+ * 만들지 않고 그 편집본 파일 하나만 같은 자리에서 교체하며, [건너뛰기]는 파일·이력을 건드리지 않는다.
  */
 @Composable
 private fun PhotoEditorScreen(
     photo: PhotoEntry,
     currentIndex: Int,
     totalCount: Int,
+    reedit: Boolean,
     onSkip: () -> Unit,
     onDelete: () -> Unit,
     batchAlbumPath: String?,
@@ -4882,8 +4942,15 @@ private fun PhotoEditorScreen(
     val photoFlipCompensation = remember { Animatable(1f) }
     val state = history[historyIndex]
 
+    // 재편집에서 이 사진을 어떻게 열지(원본+레시피 / 편집본+초기 상태). 사진을 열 때 DB 이력으로 정한다.
+    var reeditPlan by remember(photo.uri) { mutableStateOf<ReeditLoadPlan?>(null) }
+    // 이번 편집에서 '처음 열었을 때'의 상태. 재편집이면 저장해 둔 레시피, 아니면 빈 상태(0°).
+    // 이 값과 달라졌을 때만 바뀐 것으로 보고, 상단 [restore]는 이 상태로 돌아간다.
+    val baseline = reeditPlan?.initialState ?: EditState()
+    val stateChanged = if (reedit) state != baseline else state.changed
+
     // 상위 화면(뒤로가기 처리)이 현재 사진의 변경 사항과 저장 진행 상태를 알 수 있도록 알린다.
-    LaunchedEffect(state.changed) { onDirtyChanged(state.changed) }
+    LaunchedEffect(stateChanged) { onDirtyChanged(stateChanged) }
     LaunchedEffect(saving) { onSavingChanged(saving) }
 
     // 캔버스에 깔 '전체 사진'. 회전·반전만 구워 두고 기울기·확대·이동·크롭은 화면에서 얹는다.
@@ -4901,6 +4968,7 @@ private fun PhotoEditorScreen(
 
     LaunchedEffect(photo.uri) {
         // 사진마다 편집을 새로 시작한다. 이전 사진의 기울기·확대·비율이 넘어오지 않는다.
+        reeditPlan = null
         history = listOf(EditState())
         historyIndex = 0
         cropGestureStart = null
@@ -4913,7 +4981,16 @@ private fun PhotoEditorScreen(
         rotateIconAngle.snapTo(0f)
         photoRotationCompensation.snapTo(0f)
         photoFlipCompensation.snapTo(1f)
-        original = withContext(Dispatchers.IO) { decodeBitmap(context, photo.uri, 0) }
+        // 재편집이면 DB 이력에서 원본 URI와 저장된 레시피를 먼저 찾는다.
+        // 원본이 남아 있으면 원본 전체 + 레시피로, 없으면 편집본 자체를 0°에서 연다.
+        val plan = if (reedit) {
+            withContext(Dispatchers.IO) { loadReeditPlan(context, photo.uri) }
+        } else null
+        reeditPlan = plan
+        history = listOf(plan?.initialState ?: EditState())
+        historyIndex = 0
+        val loadUri = plan?.sourceUri?.let { uriText -> Uri.parse(uriText) } ?: photo.uri
+        original = withContext(Dispatchers.IO) { decodeBitmap(context, loadUri, 0) }
     }
 
     LaunchedEffect(canvasBitmap) {
@@ -5039,6 +5116,75 @@ private fun PhotoEditorScreen(
     fun resetTilt() {
         tiltGestureStart = null
         update(history[historyIndex].copy(tiltDegrees = 0f))
+    }
+
+    /**
+     * [저장]. 갤러리에서 고른 사진을 새 편집 앨범으로 만들 때는 새 편집본 파일을 만들고,
+     * 재편집에서는 기존 편집본 파일 하나만 같은 앨범·같은 이름으로 교체한다(다른 사진·앨범은 그대로).
+     */
+    fun saveCurrentPhoto() {
+        val source = original
+        if (source == null) {
+            onError("사진을 불러오는 중입니다.")
+            return
+        }
+        val plan = reeditPlan
+        if (reedit && plan == null) {
+            onError("재편집 정보를 불러오는 중입니다.")
+            return
+        }
+        // 처음 열었을 때와 같은 상태면 파일을 다시 인코딩하지 않는다(화질 손실만 생긴다).
+        val unchanged = reedit && plan != null && state == plan.initialState
+        saving = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                if (reedit && plan != null) {
+                    if (unchanged) {
+                        Result.success(
+                            SavedEdit(
+                                uri = Uri.parse(plan.editedUri),
+                                relativePath = photo.relativePath,
+                                displayName = photo.name
+                            )
+                        )
+                    } else {
+                        saveReeditedCopy(context, photo, source, state, plan).onSuccess { edit ->
+                            // 이력의 레시피(파일이 옮겨졌으면 URI·이름도)를 최신 상태로 맞춘다.
+                            // 이력 갱신이 실패해도 방금 교체한 사진 파일은 그대로 둔다.
+                            if (edit.uri.toString() == plan.editedUri) {
+                                EditHistoryStore.updateEditRecipe(
+                                    context = context,
+                                    editedUri = plan.editedUri,
+                                    editRecipeJson = EditRecipeJson.encode(state)
+                                )
+                            } else {
+                                EditHistoryStore.replaceEditedCopy(
+                                    context = context,
+                                    oldEditedUri = plan.editedUri,
+                                    newEditedUri = edit.uri.toString(),
+                                    newDisplayName = edit.displayName,
+                                    newRelativePath = edit.relativePath,
+                                    editRecipeJson = EditRecipeJson.encode(state)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val saved = saveEditedCopy(context, photo, source, state, batchAlbumPath)
+                    // 저장이 끝난 뒤에만 이력을 남긴다. 이력 기록이 실패해도 저장 결과는 그대로 살린다.
+                    saved.onSuccess { edit -> recordEditedPhotoHistory(context, photo, edit, state) }
+                    saved
+                }
+            }
+            saving = false
+            if (result.isSuccess) {
+                val message = if (unchanged) "변경한 것이 없어 그대로 두었습니다" else "저장됨"
+                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+                val savedAlbumPath = result.getOrThrow().relativePath
+                delay(350)
+                onSaved(savedAlbumPath)
+            } else onError("편집본 저장에 실패했습니다: ${result.exceptionOrNull()?.message ?: "알 수 없는 오류"}")
+        }
     }
 
     // 선택 도구별 진입 애니메이션. 아이콘 이동과 상세 옵션은 같은 타임라인에서 겹쳐 진행한다.
@@ -5245,29 +5391,7 @@ private fun PhotoEditorScreen(
                     }
                 }
                 Surface(
-                    Modifier.weight(3f).height(58.dp).clickable(enabled = !saving, onClick = {
-                        val source = original
-                        if (source != null) {
-                            saving = true
-                            scope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    val saved = saveEditedCopy(context, photo, source, state, batchAlbumPath)
-                                    // 저장이 끝난 뒤에만 이력을 남긴다. 이력 기록이 실패해도 저장 결과는 그대로 살린다.
-                                    saved.onSuccess { edit -> recordEditedPhotoHistory(context, photo, edit, state) }
-                                    saved
-                                }
-                                saving = false
-                                if (result.isSuccess) {
-                                    android.widget.Toast.makeText(context, "저장됨", android.widget.Toast.LENGTH_SHORT).show()
-                                    val savedAlbumPath = result.getOrThrow().relativePath
-                                    delay(350)
-                                    onSaved(savedAlbumPath)
-                                } else onError("편집본 저장에 실패했습니다: ${result.exceptionOrNull()?.message ?: "알 수 없는 오류"}")
-                            }
-                        } else {
-                            onError("원본 사진을 불러오는 중입니다.")
-                        }
-                    }),
+                    Modifier.weight(3f).height(58.dp).clickable(enabled = !saving, onClick = { saveCurrentPhoto() }),
                     color = Color(0xFFB8DC78), shape = RoundedCornerShape(6.dp)
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -5281,13 +5405,46 @@ private fun PhotoEditorScreen(
         }
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
-            Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconAction("undo", enabled = historyIndex > 0, onClick = { historyIndex-- })
-                IconAction("redo", enabled = historyIndex < history.lastIndex, onClick = { historyIndex++ })
-                Spacer(Modifier.weight(1f))
-                Text("$currentIndex / $totalCount", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.weight(1f))
-                IconAction("restore", enabled = state.changed, onClick = { update(EditState()) })
+            Box(Modifier.fillMaxWidth().height(52.dp)) {
+                Row(Modifier.align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically) {
+                    IconAction("undo", enabled = historyIndex > 0, onClick = { historyIndex-- })
+                    IconAction("redo", enabled = historyIndex < history.lastIndex, onClick = { historyIndex++ })
+                }
+                // 순서 카운터(1 / N)를 화면 정중앙에 둔다. 원본이 없는 재편집이면 바로 옆에
+                // image-off 아이콘을 붙여, 탭하면 원본 손실 안내를 보여 준다.
+                Row(
+                    Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        "$currentIndex / $totalCount",
+                        color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium
+                    )
+                    if (reeditPlan?.isOriginalMissing == true) {
+                        Box(
+                            Modifier.size(24.dp).clip(CircleShape)
+                                .clickable {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "원본이 삭제되어 편집본 기준으로 수정합니다",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                .semantics { contentDescription = "원본 없음" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            LucideIcon("image-off", Modifier.size(15.dp), color = Muted)
+                        }
+                    }
+                }
+                Box(Modifier.align(Alignment.CenterEnd)) {
+                    IconAction(
+                        "restore",
+                        enabled = if (reedit) state != baseline else state.changed,
+                        onClick = { update(if (reedit) baseline else EditState()) }
+                    )
+                }
             }
             Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF0D0D0D))) {
                 val bitmap = canvasBitmap
@@ -5333,8 +5490,13 @@ private fun PhotoEditorScreen(
     if (showDeleteDialog) {
         AlertDialog(
             onDismissRequest = { if (!saving) showDeleteDialog = false },
-            title = { Text("사진을 삭제할까요?") },
-            text = { Text("삭제를 진행하면 사진이 시스템 휴지통으로 이동합니다. 휴지통에서 복원할 수 있습니다.") },
+            title = { Text(if (reedit) "이 편집본을 삭제할까요?" else "사진을 삭제할까요?") },
+            text = {
+                Text(
+                    if (reedit) "재편집 중인 편집본만 시스템 휴지통으로 이동합니다. 원본과 다른 편집본은 그대로입니다."
+                    else "삭제를 진행하면 사진이 시스템 휴지통으로 이동합니다. 휴지통에서 복원할 수 있습니다."
+                )
+            },
             confirmButton = {
                 TextButton(
                     enabled = !saving,
@@ -6434,6 +6596,137 @@ private fun createNextEditAlbumPath(context: android.content.Context): String {
         if (candidate !in existingPaths) return candidate
         suffix++
     }
+}
+
+/**
+ * 재편집할 편집본을 어떻게 열지 정한다(DB 이력 조회 + 원본 존재 확인, IO).
+ *
+ * 규칙은 [planReeditLoad]에 있고, 여기서는 "지금 이 기기에서" 원본이 열리는지만 확인해 넘긴다.
+ */
+private suspend fun loadReeditPlan(context: android.content.Context, editedUri: Uri): ReeditLoadPlan {
+    val entity = EditHistoryStore.findEditedPhoto(context, editedUri.toString())
+    val originalUri = entity?.originalUri
+    val originalExists = !originalUri.isNullOrBlank() && mediaUriExists(context, originalUri)
+    return planReeditLoad(
+        editedUri = editedUri.toString(),
+        recipeJson = entity?.editRecipeJson,
+        originalUri = originalUri,
+        originalExists = originalExists
+    )
+}
+
+/**
+ * 이 URI가 지금 기기에서 실제로 열리는지 확인한다(재편집에서 '원본이 남아 있는지').
+ * 파일 URI와 MediaStore content URI 둘 다 본다.
+ */
+private fun mediaUriExists(context: android.content.Context, uriText: String): Boolean {
+    if (uriText.isBlank()) return false
+    val uri = runCatching { Uri.parse(uriText) }.getOrNull() ?: return false
+    if (uri.scheme == "file") {
+        return uri.path?.let { path -> java.io.File(path).exists() } == true
+    }
+    return runCatching {
+        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+    }.getOrDefault(false)
+}
+
+/**
+ * 재편집 [저장]: **기존 편집본 하나만** 같은 앨범·같은 파일명으로 교체한다.
+ *
+ * - 기준 이미지([source])는 원본이 남아 있으면 원본, 없으면 편집본 자신이다([ReeditLoadPlan]).
+ * - 새 그림을 같은 앨범에 임시 이름의 새 파일로 먼저 완성하고, 성공한 뒤에만 기존 편집본을 지운다.
+ *   (기존 파일을 열어 덮어쓰면 인코딩이 중간에 실패했을 때 멀쩡한 편집본이 깨진다.)
+ * - 마지막에 새 파일 이름을 기존 편집본 이름으로 되돌려, 앨범 안 순서·이름이 그대로 보이게 한다.
+ * - ThumbnailLoader 캐시를 두 URI 모두 비워, 목록 썸네일이 예전 그림으로 남지 않게 한다.
+ *
+ * 파일이 옮겨졌는지(이름 되돌리기 실패 등)는 돌려주는 URI로 알 수 있고,
+ * DB 이력 행을 새 파일로 옮기는 것은 부르는 쪽 책임이다.
+ */
+private suspend fun saveReeditedCopy(
+    context: android.content.Context,
+    photo: PhotoEntry,
+    source: Bitmap,
+    state: EditState,
+    plan: ReeditLoadPlan
+): Result<SavedEdit> = runCatching {
+    val resolver = context.contentResolver
+    val targetUri = Uri.parse(plan.editedUri)
+    require(targetUri.scheme == "content") { "편집본 위치를 확인할 수 없습니다." }
+
+    val existingMime = runCatching { resolver.getType(targetUri) }.getOrNull()
+    val outputMime = reeditOutputMime(existingMime, state.cropCircle)
+    val format = when (outputMime) {
+        "image/png" -> Bitmap.CompressFormat.PNG
+        "image/webp" -> Bitmap.CompressFormat.WEBP
+        else -> Bitmap.CompressFormat.JPEG
+    }
+    val extension = editFileExtension(outputMime)
+    val albumPath = photo.relativePath.ifBlank { "${Environment.DIRECTORY_PICTURES}/PhotoEditor/" }
+    val oldName = photo.name.ifBlank { queryPhotoMetadata(context, targetUri).first }
+    val tempName = "${oldName.substringBeforeLast('.', oldName)}_reedit.$extension"
+
+    // 1) 같은 앨범에 새 파일을 임시 이름으로 만들고 끝까지 쓴다.
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, tempName)
+        put(MediaStore.Images.Media.MIME_TYPE, outputMime)
+        put(MediaStore.Images.Media.RELATIVE_PATH, albumPath)
+        val taken = if (photo.dateTaken > 0L) photo.dateTaken else photo.date
+        if (taken > 0L) put(MediaStore.Images.Media.DATE_TAKEN, taken)
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
+    val output = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        ?: error("편집본을 저장할 위치를 만들지 못했습니다.")
+    try {
+        resolver.openOutputStream(output)?.use { stream ->
+            val edited = applyTransforms(source, state)
+            if (!edited.compress(format, 95, stream)) error("이미지 인코딩에 실패했습니다.")
+            if (edited !== source && !edited.isRecycled) edited.recycle()
+        } ?: error("편집본 파일을 열지 못했습니다.")
+        // 촬영일시·기기·GPS 등 메타데이터는 기존 편집본에 복사돼 있으므로 그 파일에서 옮긴다.
+        // (방향·해상도 태그는 제외된다 — 픽셀은 이미 최종 방향이다.)
+        copyExifMetadata(resolver, targetUri, output)
+        resolver.update(
+            output,
+            ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) },
+            null,
+            null
+        )
+    } catch (e: Exception) {
+        resolver.delete(output, null, null)
+        throw e
+    }
+
+    // 2) 새 파일이 완성된 뒤에만 기존 편집본을 지운다. 지우지 못하면 새 파일도 지워 원래 상태로 돌린다.
+    val deleted = runCatching { resolver.delete(targetUri, null, null) }.getOrDefault(0)
+    if (deleted <= 0) {
+        resolver.delete(output, null, null)
+        error("기존 편집본을 교체하지 못했습니다.")
+    }
+
+    // 3) 임시 이름을 기존 편집본 이름으로 되돌려, 앨범 안 이름과 순서가 그대로 보이게 한다.
+    if (tempName != oldName) {
+        runCatching {
+            resolver.update(
+                output,
+                ContentValues().apply { put(MediaStore.Images.Media.DISPLAY_NAME, oldName) },
+                null,
+                null
+            )
+        }
+    }
+
+    // 4) 목록 썸네일 캐시를 비운다(같은 URI의 내용이 바뀌었을 수 있다).
+    ThumbnailLoader.invalidate(targetUri)
+    ThumbnailLoader.invalidate(output)
+
+    val (storedName, storedDate) = queryPhotoMetadata(context, output)
+    SavedEdit(
+        uri = output,
+        relativePath = albumPath,
+        displayName = storedName,
+        sizeBytes = queryPhotoSizeBytes(context, output),
+        dateTaken = storedDate
+    )
 }
 
 private suspend fun saveEditedCopy(

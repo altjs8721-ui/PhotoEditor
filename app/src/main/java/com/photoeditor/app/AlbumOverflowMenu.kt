@@ -6,15 +6,19 @@ package com.photoeditor.app
  * 하단 선택 바를 걷어내고 상단 메뉴로 옮기면서, 항목 순서와 "몇 개를 골랐을 때 켜지는지"를
  * 화면 코드에서 떼어 두었다. 나중에 용량 조절을 하단으로 다시 내보내더라도 이 규칙만 옮기면 된다.
  *
- * - 백업 / 원본 정리 / 앨범 삭제: 1개 이상 선택
+ * - 재편집 / 백업 / 원본 정리 / 앨범 삭제: 1개 이상 선택
  * - 용량 조절 / 이름 변경: 1개만 선택
  * - 병합: 2개 이상 선택
  *
- * 구분선([albumOverflowDividerAbove])을 기준으로 위쪽은 앨범 관리(백업·용량 조절·이름 변경·병합),
+ * 구분선([albumOverflowDividerAbove])을 기준으로 위쪽은 앨범 관리(재편집·백업·용량 조절·이름 변경·병합),
  * 아래쪽은 사진 파일·앨범을 없애는 동작(원본 정리·앨범 삭제)이다. 둘을 섞어 두면
  * "원본 정리"와 "앨범 삭제"를 헷갈리기 쉬워 라벨도 `원본 정리` / `앨범 삭제`로 나눠 적었다.
+ *
+ * `재편집`은 고른 앨범에 들어 있는 편집본들을 차례로 편집 화면에 올린다. 새 앨범을 만들지 않고
+ * 각 편집본을 제자리에서 고치는 모드라, 사진을 다시 보다가 바로 고칠 때 쓴다.
  */
 internal enum class AlbumOverflowAction(val icon: String, val label: String) {
+    REEDIT("pencil-line", "재편집"),
     BACKUP("archive", "백업"),
     RESIZE("scaling", "용량 조절"),
     RENAME("pencil-line", "이름 변경"),
@@ -25,6 +29,7 @@ internal enum class AlbumOverflowAction(val icon: String, val label: String) {
 
 /** 메뉴에 보이는 순서(위에서 아래). */
 internal val ALBUM_OVERFLOW_ORDER: List<AlbumOverflowAction> = listOf(
+    AlbumOverflowAction.REEDIT,
     AlbumOverflowAction.BACKUP,
     AlbumOverflowAction.RESIZE,
     AlbumOverflowAction.RENAME,
@@ -40,6 +45,7 @@ internal fun albumOverflowDividerAbove(action: AlbumOverflowAction): Boolean =
 /** 선택한 앨범 수에 따라 메뉴 항목을 켤지 정한다. */
 internal fun isAlbumOverflowActionEnabled(action: AlbumOverflowAction, selectedCount: Int): Boolean =
     when (action) {
+        AlbumOverflowAction.REEDIT,
         AlbumOverflowAction.BACKUP,
         AlbumOverflowAction.CLEANUP_ORIGINALS,
         AlbumOverflowAction.DELETE -> selectedCount > 0

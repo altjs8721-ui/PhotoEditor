@@ -154,6 +154,24 @@ class LucideIconsTest {
     }
 
     @Test
+    fun imageOffKeepsTheOfficialLucideForm() {
+        // 원본이 사라진 재편집을 알리는 아이콘: 장미선 님이 준 공식 Lucide image-off 원문
+        // (대각선 + 점선 사각형 + 산 모양 두 획) 6개 path
+        assertEquals(
+            listOf(
+                "M2 2L22 22",
+                "M10.41 10.41a2 2 0 1 1-2.83-2.83",
+                "M13.5 13.5L6 21",
+                "M18 12L21 15",
+                "M3.59 3.59A2 2 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59",
+                "M21 15V5a2 2 0 0 0-2-2H9"
+            ),
+            LUCIDE_SVG_PATHS.getValue("image-off")
+        )
+        assertEquals(6, LucideIcons.get("image-off")!!.root.size)
+    }
+
+    @Test
     fun circleAndRectIconsKeepTheirSubPaths() {
         assertEquals(3, LUCIDE_SVG_PATHS.getValue("map-pinned").size)
         assertEquals(2, LUCIDE_SVG_PATHS.getValue("settings").size)

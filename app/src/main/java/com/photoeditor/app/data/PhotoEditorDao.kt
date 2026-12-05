@@ -93,6 +93,38 @@ interface PhotoEditorDao {
         updatedAt: Long
     ): Int
 
+    /**
+     * 재편집 [저장] 후 편집 설정만 갱신한다.
+     * 파일을 같은 자리(같은 URI)에서 교체했을 때 쓴다.
+     */
+    @Query(
+        "UPDATE edited_photos SET editRecipeJson = :editRecipeJson, updatedAt = :updatedAt " +
+            "WHERE editedUri = :editedUri"
+    )
+    suspend fun updateEditRecipe(
+        editedUri: String,
+        editRecipeJson: String,
+        updatedAt: Long
+    ): Int
+
+    /**
+     * 재편집 [저장] 후 편집본 행을 새 파일로 옮긴다.
+     * 같은 앨범에 새 편집본 파일을 만들어 기존 파일을 교체했을 때(URI·이름이 바뀐 경우) 쓴다.
+     */
+    @Query(
+        "UPDATE edited_photos SET editedUri = :newEditedUri, editedDisplayName = :newDisplayName, " +
+            "editedRelativePath = :newEditedRelativePath, editRecipeJson = :editRecipeJson, " +
+            "updatedAt = :updatedAt WHERE editedUri = :oldEditedUri"
+    )
+    suspend fun replaceEditedCopy(
+        oldEditedUri: String,
+        newEditedUri: String,
+        newDisplayName: String,
+        newEditedRelativePath: String,
+        editRecipeJson: String,
+        updatedAt: Long
+    ): Int
+
     /** 이력 행 자체를 지운다(편집본 파일이 사라져 추적할 이유가 없을 때). */
     @Query("DELETE FROM edited_photos WHERE editedUri IN (:editedUris)")
     suspend fun deleteByEditedUris(editedUris: List<String>): Int

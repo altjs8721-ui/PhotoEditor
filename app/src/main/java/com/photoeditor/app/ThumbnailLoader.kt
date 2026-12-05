@@ -23,17 +23,17 @@ import kotlin.math.roundToInt
  * - **썸네일 크기 버킷**: 화면 칸 크기를 128~1024px 버킷으로 올림해, 같은 크기 칸끼리 캐시를 공유한다.
  * - **메모리 LRU 캐시 + 동시 디코딩 제한**: 스크롤로 지나간 칸은 다시 그릴 때 캐시에서 바로 나오고,
  *   한꺼번에 수십 장을 디코딩해 IO를 막히게 하지 않도록 동시에 4장까지만 읽는다.
+ *
+ * 재편집 [저장]은 같은 URI(또는 같은 앨범의 같은 파일명)의 내용만 바꾸므로, 저장이 끝난 뒤
+ * [invalidate]로 그 URI의 캐시를 걷어내야 앨범·갤러리 칸이 예전 그림으로 남지 않는다.
  */
 internal object ThumbnailLoader {
 
-    /** 캐시 키·디코딩 크기에 쓰는 썸네일 크기 버킷(px). */
-    private val SIZE_BUCKETS = intArrayOf(128, 192, 256, 384, 512, 768, 1024)
+    /** 캐시 키·디코딩 크기에 쓰는 썸네일 크기 버킷(px). 규칙은 [ThumbnailCacheKeys]에 있다. */
+    private val SIZE_BUCKETS get() = ThumbnailCacheKeys.SIZE_BUCKETS
 
     /** 한 번에 읽는 썸네일 수. 많을수록 빨라 보이지만 디코딩·IO가 서로를 밀어낸다. */
     private const val MAX_PARALLEL_DECODES = 4
-
-    /** 요청 크기가 없을 때 쓰는 기본 버킷(px). */
-    private const val DEFAULT_BUCKET = 256
 
     private val semaphore = Semaphore(MAX_PARALLEL_DECODES)
 
@@ -48,12 +48,23 @@ internal object ThumbnailLoader {
     }
 
     /** 요청 픽셀 크기를 캐시·디코딩 버킷으로 올림한다. */
-    fun bucketSize(requestedPx: Int): Int {
-        if (requestedPx <= 0) return DEFAULT_BUCKET
-        return SIZE_BUCKETS.firstOrNull { it >= requestedPx } ?: SIZE_BUCKETS.last()
-    }
+    fun bucketSize(requestedPx: Int): Int = ThumbnailCacheKeys.bucketFor(requestedPx)
 
-    private fun key(uri: Uri, bucket: Int): String = "$bucket|$uri"
+    private fun key(uri: Uri, bucket: Int): String = ThumbnailCacheKeys.key(uri.toString(), bucket)
+
+    /**
+     * 이 URI로 캐시해 둔 썸네일을 모두 버린다.
+     * 재편집 [저장]이 같은 파일을 덮어썼을 때(URI가 그대로일 때) 부른다.
+     */
+    fun invalidate(uri: Uri?) {
+        if (uri == null) return
+        val target = uri.toString()
+        synchronized(cache) {
+            cache.snapshot().keys
+                .filter { cacheKey -> ThumbnailCacheKeys.matches(cacheKey, target) }
+                .forEach { cacheKey -> cache.remove(cacheKey) }
+        }
+    }
 
     /** 캐시에 이미 있는 썸네일. 없으면 null(로딩 표시를 유지한다). */
     fun cached(uri: Uri?, bucket: Int): Bitmap? {

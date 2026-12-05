@@ -33,6 +33,60 @@ object EditHistoryStore {
             .onFailure { Log.w(TAG, "편집 이력 기록에 실패했습니다(사진 저장은 정상).", it) }
             .isSuccess
 
+    /**
+     * 편집본 URI로 그 편집본의 이력 행을 읽는다(재편집이 원본·레시피를 찾을 때).
+     * 이력이 없거나 DB 오류면 null.
+     */
+    suspend fun findEditedPhoto(context: Context, editedUri: String): EditedPhotoEntity? {
+        if (editedUri.isBlank()) return null
+        return runCatching { dao(context).findByEditedUri(editedUri) }
+            .onFailure { Log.w(TAG, "편집 이력을 읽지 못했습니다.", it) }
+            .getOrNull()
+    }
+
+    /**
+     * 재편집 [저장] 뒤 편집 설정(레시피)을 최신 상태로 바꾼다.
+     * 편집본 파일을 같은 자리에서 교체했을 때 쓴다(URI·이름은 그대로).
+     *
+     * @return 실제로 바뀐 행이 있으면 true
+     */
+    suspend fun updateEditRecipe(
+        context: Context,
+        editedUri: String,
+        editRecipeJson: String,
+        updatedAt: Long = System.currentTimeMillis()
+    ): Boolean = runCatching {
+        dao(context).updateEditRecipe(editedUri, editRecipeJson, updatedAt) > 0
+    }.onFailure {
+        Log.w(TAG, "편집 설정 갱신에 실패했습니다(사진 저장은 정상).", it)
+    }.getOrDefault(false)
+
+    /**
+     * 재편집 [저장]에서 편집본 파일이 새 URI로 바뀌었을 때, 이력 행을 새 파일로 옮긴다.
+     *
+     * @return 실제로 바뀐 행이 있으면 true
+     */
+    suspend fun replaceEditedCopy(
+        context: Context,
+        oldEditedUri: String,
+        newEditedUri: String,
+        newDisplayName: String,
+        newRelativePath: String,
+        editRecipeJson: String,
+        updatedAt: Long = System.currentTimeMillis()
+    ): Boolean = runCatching {
+        dao(context).replaceEditedCopy(
+            oldEditedUri = oldEditedUri,
+            newEditedUri = newEditedUri,
+            newDisplayName = newDisplayName,
+            newEditedRelativePath = newRelativePath,
+            editRecipeJson = editRecipeJson,
+            updatedAt = updatedAt
+        ) > 0
+    }.onFailure {
+        Log.w(TAG, "재편집 이력 경로 갱신에 실패했습니다(사진 저장은 정상).", it)
+    }.getOrDefault(false)
+
     /** 휴지통 이동·복원·영구 삭제 때 편집본 상태를 바꾼다. 바뀐 행 수를 돌려준다. */
     suspend fun updateStatus(
         context: Context,

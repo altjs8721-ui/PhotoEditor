@@ -3422,6 +3422,13 @@ private fun PhotoEditorApp() {
     }
 
     if (showGalleryCalendar) {
+        // 달력에 찍는 '사진이 있는 날' 점: 갤러리에 보이는 폴더의 사진을 필터와 같은 기준(photo.date)으로 날짜만 모은다.
+        val galleryPhotoDates = remember(photos.size, visibleFolders) {
+            photos.mapNotNullTo(HashSet()) { entry ->
+                if (entry.date <= 0L || !isGalleryVisiblePath(entry.relativePath, visibleFolders)) null
+                else Instant.ofEpochMilli(entry.date).atZone(ZoneId.systemDefault()).toLocalDate()
+            }
+        }
         GalleryCalendarDialog(
             onDismiss = { showGalleryCalendar = false },
             onApply = { filter ->
@@ -3431,7 +3438,8 @@ private fun PhotoEditorApp() {
             onClear = {
                 galleryDateFilter = null
                 showGalleryCalendar = false
-            }
+            },
+            photoDates = galleryPhotoDates
         )
     }
 
@@ -5799,14 +5807,30 @@ private fun CropChip(label: String, selected: Boolean, fontSize: androidx.compos
     }
 }
 
+// 달력 격자 한 칸의 높이와, 달마다 주 수가 달라도 팝업 크기가 흔들리지 않도록 고정하는 주 수(6주).
+private val CalendarCellHeight = 38.dp
+private const val CalendarGridWeeks = 6
+
 @Composable
 private fun GalleryCalendarDialog(
     onDismiss: () -> Unit,
     onApply: (GalleryDateFilter) -> Unit,
-    onClear: () -> Unit
+    onClear: () -> Unit,
+    photoDates: Set<LocalDate> = emptySet()
 ) {
     val today = remember { LocalDate.now() }
-    var visibleMonth by remember { mutableStateOf(YearMonth.from(today)) }
+    // 사진이 있는 가장 오래된/가장 늦은 달까지는 항상 넘겨 볼 수 있게 범위를 잡는다.
+    val firstMonth = remember(photoDates) { CalendarPaging.rangeStart(photoDates) }
+    val lastMonth = remember(photoDates, today) { CalendarPaging.rangeEnd(today, photoDates) }
+    val pageCount = remember(firstMonth, lastMonth) { CalendarPaging.pageCount(firstMonth, lastMonth) }
+    val pagerState = rememberPagerState(
+        // 열 때는 지금 보고 있는 달(이번 달)에서 시작한다.
+        initialPage = CalendarPaging.pageOf(YearMonth.from(today), firstMonth).coerceIn(0, pageCount - 1)
+    ) { pageCount }
+    val scope = rememberCoroutineScope()
+    // 스와이프 중에도 상단 제목이 지금 화면 가운데에 걸린 달을 그대로 따라간다.
+    val visibleMonth = CalendarPaging.monthOf(pagerState.currentPage, firstMonth)
+
     var startDate by remember { mutableStateOf<LocalDate?>(null) }
     var endDate by remember { mutableStateOf<LocalDate?>(null) }
     var page by remember { mutableStateOf("days") } // days, months, years
@@ -5825,12 +5849,20 @@ private fun GalleryCalendarDialog(
         }
     }
 
+    // 상단 화살표도 스와이프와 같은 페이지 상태를 쓴다(animateScrollToPage).
+    fun moveMonth(steps: Int) {
+        // 연타할 때 애니메이션 중인 목표 페이지를 기준으로 세어 한 달씩 밀리지 않게 한다.
+        val base = if (pagerState.isScrollInProgress) pagerState.targetPage else pagerState.currentPage
+        val target = (base + steps).coerceIn(0, pageCount - 1)
+        if (target != base) scope.launch { pagerState.animateScrollToPage(target) }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             when (page) {
                 "days" -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Box(Modifier.size(36.dp).clip(CircleShape).clickable { visibleMonth = visibleMonth.minusMonths(1) }, contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(36.dp).clip(CircleShape).clickable { moveMonth(-1) }, contentAlignment = Alignment.Center) {
                         LucideIcon("chevron-left", Modifier.size(22.dp))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -5841,7 +5873,7 @@ private fun GalleryCalendarDialog(
                             Text("${visibleMonth.monthValue}월", color = Ink, fontWeight = FontWeight.Bold)
                         }
                     }
-                    Box(Modifier.size(36.dp).clip(CircleShape).clickable { visibleMonth = visibleMonth.plusMonths(1) }, contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(36.dp).clip(CircleShape).clickable { moveMonth(1) }, contentAlignment = Alignment.Center) {
                         LucideIcon("chevron-right", Modifier.size(22.dp))
                     }
                 }
@@ -5861,70 +5893,23 @@ private fun GalleryCalendarDialog(
                                 }
                             }
                         }
-                        val firstDayOffset = visibleMonth.atDay(1).dayOfWeek.value % 7
-                        val daysInMonth = visibleMonth.lengthOfMonth()
-                        val cells = ((firstDayOffset + daysInMonth + 6) / 7) * 7
-                        for (week in 0 until cells / 7) {
-                            Row(Modifier.fillMaxWidth()) {
-                                for (column in 0..6) {
-                                    val dayNumber = week * 7 + column - firstDayOffset + 1
-                                    Box(Modifier.weight(1f).height(38.dp), contentAlignment = Alignment.Center) {
-                                        if (dayNumber in 1..daysInMonth) {
-                                            val date = visibleMonth.atDay(dayNumber)
-                                            val isStart = date == startDate
-                                            val isEnd = date == endDate
-                                            val selected = isStart || isEnd
-                                            val hasDistinctRange = startDate != null && endDate != null && startDate != endDate
-                                            val isMiddle = hasDistinctRange && date > startDate!! && date < endDate!!
-                                            val isRangeEndpoint = hasDistinctRange && (isStart || isEnd)
-
-                                            // Draw the pale range ribbon independently behind the endpoint circles.
-                                            // Endpoint cells contribute only their inner half; middle cells fill edge-to-edge.
-                                            Box(
-                                                Modifier.fillMaxWidth().height(38.dp)
-                                                    .clickable { chooseDate(date) },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                if (isMiddle || isRangeEndpoint) {
-                                                    Canvas(Modifier.fillMaxSize()) {
-                                                        val ribbonHeight = 24.dp.toPx()
-                                                        val top = (size.height - ribbonHeight) / 2f
-                                                        val left = when {
-                                                            isStart -> size.width / 2f
-                                                            else -> 0f
-                                                        }
-                                                        val right = when {
-                                                            isEnd -> size.width / 2f
-                                                            else -> size.width
-                                                        }
-                                                        drawRect(
-                                                            color = Accent.copy(alpha = 0.15f),
-                                                            topLeft = androidx.compose.ui.geometry.Offset(left, top),
-                                                            size = androidx.compose.ui.geometry.Size(right - left, ribbonHeight)
-                                                        )
-                                                    }
-                                                }
-                                                Box(
-                                                    Modifier.size(34.dp).clip(CircleShape)
-                                                        .background(if (selected) Accent else Color.Transparent),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        dayNumber.toString(),
-                                                        color = if (selected) Color.White else if (isMiddle) Accent else Ink,
-                                                        fontSize = 13.sp,
-                                                        fontWeight = if (selected || isMiddle) FontWeight.Bold else FontWeight.Normal
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                        // 한 페이지가 한 달. 좌우로 넘기면 이전/다음 달이 따라온다.
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier.fillMaxWidth().height(CalendarCellHeight * CalendarGridWeeks),
+                            pageSpacing = 16.dp
+                        ) { pageIndex ->
+                            CalendarMonthGrid(
+                                month = CalendarPaging.monthOf(pageIndex, firstMonth),
+                                startDate = startDate,
+                                endDate = endDate,
+                                photoDates = photoDates,
+                                onSelectDate = { date -> chooseDate(date) }
+                            )
                         }
                         Text(
                             when {
-                                startDate == null -> "날짜를 선택하세요."
+                                startDate == null -> "날짜를 선택하세요 · 좌우로 넘겨 달 이동"
                                 endDate == null -> "시작일: $startDate · 하루 조회 또는 종료일 선택"
                                 else -> "$startDate ~ $endDate"
                             }, color = Muted, fontSize = 12.sp
@@ -5987,6 +5972,98 @@ private fun GalleryCalendarDialog(
             }
         }
     )
+}
+
+/** 달력 팝업의 한 달 페이지. 스와이프 중에는 옆 달 페이지가 함께 보인다. */
+@Composable
+private fun CalendarMonthGrid(
+    month: YearMonth,
+    startDate: LocalDate?,
+    endDate: LocalDate?,
+    photoDates: Set<LocalDate>,
+    onSelectDate: (LocalDate) -> Unit
+) {
+    Column(Modifier.fillMaxWidth()) {
+        for (week in 0 until CalendarGridWeeks) {
+            Row(Modifier.fillMaxWidth().height(CalendarCellHeight)) {
+                for (column in 0..6) {
+                    val day = CalendarPaging.dayAt(month, week, column)
+                    Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                        if (day != null) {
+                            val date = month.atDay(day)
+                            CalendarDayCell(
+                                day = day,
+                                date = date,
+                                startDate = startDate,
+                                endDate = endDate,
+                                hasPhotos = date in photoDates,
+                                onClick = { onSelectDate(date) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 날짜 한 칸: 선택 원, 기간 연결 띠, 사진이 있는 날의 점. */
+@Composable
+private fun CalendarDayCell(
+    day: Int,
+    date: LocalDate,
+    startDate: LocalDate?,
+    endDate: LocalDate?,
+    hasPhotos: Boolean,
+    onClick: () -> Unit
+) {
+    val isStart = date == startDate
+    val isEnd = date == endDate
+    val selected = isStart || isEnd
+    val hasDistinctRange = startDate != null && endDate != null && startDate != endDate
+    val isMiddle = hasDistinctRange && date > startDate!! && date < endDate!!
+    val isRangeEndpoint = hasDistinctRange && (isStart || isEnd)
+
+    // Draw the pale range ribbon independently behind the endpoint circles.
+    // Endpoint cells contribute only their inner half; middle cells fill edge-to-edge.
+    Box(
+        Modifier.fillMaxWidth().fillMaxHeight().clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isMiddle || isRangeEndpoint) {
+            Canvas(Modifier.fillMaxSize()) {
+                val ribbonHeight = 24.dp.toPx()
+                val top = (size.height - ribbonHeight) / 2f
+                val left = if (isStart) size.width / 2f else 0f
+                val right = if (isEnd) size.width / 2f else size.width
+                drawRect(
+                    color = Accent.copy(alpha = 0.15f),
+                    topLeft = androidx.compose.ui.geometry.Offset(left, top),
+                    size = androidx.compose.ui.geometry.Size(right - left, ribbonHeight)
+                )
+            }
+        }
+        Box(
+            Modifier.size(34.dp).clip(CircleShape)
+                .background(if (selected) Accent else Color.Transparent),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                day.toString(),
+                color = if (selected) Color.White else if (isMiddle) Accent else Ink,
+                fontSize = 13.sp,
+                fontWeight = if (selected || isMiddle) FontWeight.Bold else FontWeight.Normal
+            )
+            if (hasPhotos) {
+                // 사진이 있는 날 표시(작은 점). 선택된 날은 흰 점으로 원 위에 얹는다.
+                Box(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp)
+                        .size(4.dp).clip(CircleShape)
+                        .background(if (selected) Color.White else Accent)
+                )
+            }
+        }
+    }
 }
 
 @Composable

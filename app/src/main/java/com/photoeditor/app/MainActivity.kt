@@ -1438,11 +1438,15 @@ private fun PhotoEditorApp() {
                 failed += outcome.failed
                 if (firstError == null) firstError = outcome.error
             }
-            refreshPhotos()
             if (copied == 0) {
+                refreshPhotos()
                 infoMessage = "용량 조절로 복사하지 못했어요: ${firstError ?: "권한"}"
                 return@launch
             }
+            // 목록을 먼저 새로 받은 뒤 화면을 넘겨, 복사한 앨범이 잠깐 비어 보이지 않게 한다.
+            val refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
+            photos.clear()
+            photos.addAll(refreshed)
             screen = "uploadAlbums"
             infoMessage = "용량 조절로 복사했어요. (${copied}장" +
                     (if (failed > 0) ", ${failed}장 실패" else "") + ")"

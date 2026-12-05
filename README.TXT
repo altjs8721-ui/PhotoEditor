@@ -2777,3 +2777,59 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
   3) ⋮ → 백업 -> "백업 기능 준비 중" 화면이 뜨고 ‹와 뒤로가기로 앨범 목록에 돌아오는지
   4) ⋮ → 삭제가 붉은 글씨로 보이고, 기존 삭제·이름 변경·병합 팝업이 그대로 뜨는지
   5) 업로드용 사진 화면의 하단 선택 바가 예전처럼 나오는지
+
+============================================================
+[2026-12-05 불필요한 화살표 3곳 제거 (홈 카드 › · 상단 ‹ · 뷰어 ‹/›)]
+============================================================
+
+1) 무엇이 바뀌었나
+
+- 홈 화면 카드 제목 옆의 `›`를 없앴다. \"갤러리 사진 보기\", \"편집한 사진\",
+  \"업로드용 사진\" 세 카드 모두 제목 오른쪽 화살표를 지웠다. 카드 전체를 누르면
+  들어가지는 동작(clickable)은 그대로다.
+- 상단 바 왼쪽의 `‹` 뒤로가기 버튼을 없앴다. 화면 제목 왼쪽의 40dp 원형 버튼과
+  그 안의 화살표를 지웠다. 이제 화면 이동은 안드로이드 시스템 뒤로가기로 한다.
+- 사진 크게 보기 뷰어(AlbumPhotoViewer)의 왼쪽 위 `‹` 닫기 버튼과 좌우 `chevron-left`
+  / `chevron-right` 넘기기 버튼을 없앴다. 사진 넘기기는 HorizontalPager 스와이프와
+  시스템 뒤로가기(확대 중이면 확대 해제, 아니면 닫기)로 한다.
+
+2) 동작 확인 (제거해도 되나)
+
+- 상단 `‹`를 없애도 되는 근거: PhotoEditorApp의 BackHandler가 이미
+  `!inEditor && screen != \"home\" && !showAlbumPhotoViewer`에서 켜져 있고,
+  선택 해제(clearSelectionStep) → 화면별 이전 화면 이동을 `‹`와 똑같이 한다.
+  `‹`는 clearSelectionStep 후 selected.clear()만 했고, BackHandler는 여기에
+  albumSelectedUris.clear()까지 더 한다.
+- 뷰어 `‹`(닫기): AlbumPhotoViewer 안에 BackHandler(enabled = true)가 있어
+  확대 중이면 확대만 풀고, 아니면 onClose()로 닫는다. `‹`가 하던 onClose()와 같다.
+- 뷰어 좌우 화살표는 스와이프와 같은 동작(animateScrollToPage)이라 기능 손실이 없다.
+  확대 중에는 원래도 스크롤이 막혀 있었고 화살표만 페이지를 넘겼는데, 이제
+  확대를 푼 뒤 스와이프로 넘긴다.
+
+3) 파일
+
+- MainActivity.kt
+  · 상단 바 `if (screen != \"home\") { Box ‹ }` 블록 제거
+  · 홈 카드 3곳: 제목 Row 안의 Spacer(weight) + Text(\"›\") 제거, 제목만 남김
+  · AlbumPhotoViewer: 상단 왼쪽 `‹` Box 제거, 쓰이지 않게 된
+    val scope = rememberCoroutineScope() 제거, 상단 바 시작 패딩 8dp → 16dp
+    (닫기 버튼이 없어진 만큼 하단 액션 바와 왼쪽 선을 맞춤)
+  · AlbumPhotoViewer: 좌우 이전/다음 AnimatedVisibility 두 블록 제거
+- 그대로 둔 것
+  · 복원 미리보기 배지의 작은 chevron-right (\"바로보기\")
+  · 달력 다이얼로그 월 이동 chevron-left/chevron-right
+  · 화면별 선택 해제·이동 로직(clearSelectionStep, BackHandler)과 뷰어 스와이프
+
+4) 검증 (2026-12-05)
+
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL. 경고는 기존 ExifInterface·getLatLong deprecated 두 건뿐이다.
+- 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
+  1) 홈 카드 세 장에 `›`가 없고, 카드 아무 곳이나 눌러도 들어가지는지
+  2) 설정·갤러리·앨범 등에서 상단 `‹`가 없고 시스템 뒤로가기로 이전 화면에 가는지
+     (선택 중이면 화면을 나가지 않고 선택만 풀리는지)
+  3) 사진 크게 보기에서 왼쪽 위 닫기 버튼과 좌우 화살표가 없고,
+     스와이프로 넘어가며 시스템 뒤로가기로 닫히는지
+  4) 달력의 월 이동 화살표와 복원 배지 화살표는 그대로인지

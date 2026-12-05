@@ -1943,30 +1943,6 @@ private fun PhotoEditorApp() {
                     Modifier.fillMaxWidth().height(44.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (screen != "home") {
-                        Box(
-                            Modifier.size(40.dp).clip(CircleShape).clickable {
-                                if (!clearSelectionStep()) {
-                                    if (screen == "trashAlbumPhotos") selectedTrashUris.clear()
-                                    screen = when (screen) {
-                                        "visibleFolders" -> "settings"
-                                        "settings" -> "home"
-                                        "albumPhotos" -> if (activeAlbum?.relativePath?.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/") == true) "uploadAlbums" else "editAlbums"
-                                        "backup" -> "editAlbums"
-                                        "trashAlbumPhotos" -> "trash"
-                                        "restoredPreview" -> if (restoredOriginScreen == "trashAlbumPhotos" &&
-                                            trashedPhotos.any { it.relativePath == activeTrashAlbumPath }
-                                        ) "trashAlbumPhotos" else "trash"
-                                        else -> "home"
-                                    }
-                                    selected.clear()
-                                }
-                            },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("‹", color = Ink, fontSize = 32.sp)
-                        }
-                    }
                     Text(
                         when (screen) {
                             "settings" -> "설정"
@@ -2151,11 +2127,7 @@ private fun PhotoEditorApp() {
                                     .padding(18.dp)
                             ) {
                                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text("갤러리 사진 보기", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                                        Spacer(Modifier.weight(1f))
-                                        Text("›", color = Muted, fontSize = 24.sp)
-                                    }
+                                    Text("갤러리 사진 보기", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                                     Text("선택한 폴더의 사진을 확인하고 편집하세요.", color = Muted, fontSize = 13.sp)
                                     if (loading) {
                                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2199,11 +2171,7 @@ private fun PhotoEditorApp() {
                                         .padding(12.dp)
                                 ) {
                                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text("편집한 사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                            Spacer(Modifier.weight(1f))
-                                            Text("›", color = Muted, fontSize = 24.sp)
-                                        }
+                                        Text("편집한 사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                         Text("${editedPhotos.size}장", color = Muted, fontSize = 11.sp)
                                         AlbumPreviewRow(editAlbums, Modifier.weight(1f).fillMaxWidth())
                                     }
@@ -2216,11 +2184,7 @@ private fun PhotoEditorApp() {
                                         .padding(12.dp)
                                 ) {
                                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text("업로드용 사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                            Spacer(Modifier.weight(1f))
-                                            Text("›", color = Muted, fontSize = 24.sp)
-                                        }
+                                        Text("업로드용 사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                         Text("${uploadPhotos.size}장", color = Muted, fontSize = 11.sp)
                                         AlbumPreviewRow(uploadAlbums, Modifier.weight(1f).fillMaxWidth())
                                     }
@@ -4042,7 +4006,6 @@ private fun AlbumPhotoViewer(
     onEdit: (PhotoEntry) -> Unit,
     onDelete: (PhotoEntry) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     // 사진이 지워지면 페이지 수가 바뀌므로 항상 최신 목록 크기를 읽는다.
     val pageCount = rememberUpdatedState(photos.size)
@@ -4130,16 +4093,9 @@ private fun AlbumPhotoViewer(
                     Modifier.fillMaxWidth()
                         .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent)))
                         .statusBarsPadding()
-                        .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 18.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(
-                            Modifier.size(40.dp).clip(CircleShape).clickable { onClose() }
-                                .semantics { contentDescription = "뷰어 닫기" },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("‹", color = Color.White, fontSize = 32.sp)
-                        }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
@@ -4164,40 +4120,6 @@ private fun AlbumPhotoViewer(
                             )
                         }
                     }
-                }
-            }
-
-            // 좌우 이전/다음 버튼 (스와이프와 같은 동작)
-            AnimatedVisibility(
-                visible = chromeVisible && currentIndex > 0,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.CenterStart)
-            ) {
-                Box(
-                    Modifier.padding(start = 8.dp).size(40.dp).clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.4f))
-                        .clickable { scope.launch { pagerState.animateScrollToPage(currentIndex - 1) } }
-                        .semantics { contentDescription = "이전 사진" },
-                    contentAlignment = Alignment.Center
-                ) {
-                    LucideIcon("chevron-left", Modifier.size(22.dp), color = Color.White)
-                }
-            }
-            AnimatedVisibility(
-                visible = chromeVisible && currentIndex < lastIndex,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.CenterEnd)
-            ) {
-                Box(
-                    Modifier.padding(end = 8.dp).size(40.dp).clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.4f))
-                        .clickable { scope.launch { pagerState.animateScrollToPage(currentIndex + 1) } }
-                        .semantics { contentDescription = "다음 사진" },
-                    contentAlignment = Alignment.Center
-                ) {
-                    LucideIcon("chevron-right", Modifier.size(22.dp), color = Color.White)
                 }
             }
 

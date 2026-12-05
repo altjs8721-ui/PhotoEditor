@@ -1,0 +1,194 @@
+package com.photoeditor.app
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.unit.dp
+
+/**
+ * Lucide 공식 SVG 원문을 그대로 ImageVector로 옮긴 아이콘 모음.
+ *
+ * - 규격: 24x24 viewport, stroke 2, round cap/join (Lucide 기본값과 동일)
+ * - 색은 [SolidColor] 검정으로 두고, 그릴 때 `Icon(tint = ...)`로 틴트한다.
+ *   (ImageVector의 실제 색은 ColorFilter.tint로 대체되므로 tint만 바꾸면 된다.)
+ * - `<circle>`, `<rect>`는 동일한 도형을 그리는 path로 변환해 넣었다.
+ *   circle: `M cx cy-r a r r 0 1 0 0 2r a r r 0 1 0 0 -2r Z`
+ *   rect(rx): 모서리 라운드를 arc로 편 path
+ * - 애니메이션이 필요한 crop/rotate/flip/tilt/restore는 여기 두지 않고
+ *   MainActivity의 Canvas 구현을 그대로 사용한다.
+ */
+internal val LUCIDE_SVG_PATHS: Map<String, List<String>> = mapOf(
+    // calendar-days: rect x=3 y=3 w=18 h=18 rx=2 + 6 dots (h.01 = 지름 2의 점)
+    "calendar-days" to listOf(
+        "M8 2v3",
+        "M16 2v3",
+        "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z",
+        "M3 9h18",
+        "M8 13h.01",
+        "M12 13h.01",
+        "M16 13h.01",
+        "M8 17h.01",
+        "M12 17h.01",
+        "M16 17h.01"
+    ),
+    // map-pinned: 핀 + circle cx=12 cy=8 r=2 + 받침대
+    "map-pinned" to listOf(
+        "M18 8c0 3.613-3.869 7.429-5.393 8.795a1 1 0 0 1-1.214 0C9.87 15.429 6 11.613 6 8a6 6 0 0 1 12 0",
+        "M4.474 15h-.197a1 1 0 0 0-.969.753l-1.097 4.35a1.5 1.5 0 0 0 1.444 1.898L20.344 22a1.5 1.5 0 0 0 1.446-1.897l-1.098-4.35a1 1 0 0 0-.969-.753h-.197",
+        "M12 6a2 2 0 1 0 0 4a2 2 0 1 0 0-4Z"
+    ),
+    // settings: 톱니 + circle cx=12 cy=12 r=3
+    "settings" to listOf(
+        "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915",
+        "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6Z"
+    ),
+    // camera: 본체 + circle cx=12 cy=13 r=3
+    "camera" to listOf(
+        "M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z",
+        "M12 10a3 3 0 1 0 0 6a3 3 0 1 0 0-6Z"
+    ),
+    // crop: 정적 아이콘. (편집 화면의 수축 애니메이션은 MainActivity의 Canvas crop이 담당)
+    "crop" to listOf(
+        "M6 2v14a2 2 0 0 0 2 2h14",
+        "M18 22V8a2 2 0 0 0-2-2H2"
+    ),
+    "trash" to listOf(
+        "M10 11v6",
+        "M14 11v6",
+        "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6",
+        "M3 6h18",
+        "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"
+    ),
+    "eye-closed" to listOf(
+        "m15 18-.722-3.25",
+        "M2 8a10.645 10.645 0 0 0 20 0",
+        "m20 15-1.726-2.05",
+        "m4 15 1.726-2.05",
+        "m9 18 .722-3.25"
+    ),
+    "folder" to listOf(
+        "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"
+    ),
+    "plus" to listOf(
+        "M5 12h14",
+        "M12 5v14"
+    ),
+    "pencil-line" to listOf(
+        "M13 21h8",
+        "m15 5 4 4",
+        "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"
+    ),
+    "scaling" to listOf(
+        "M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7",
+        "M14 15H9v-5",
+        "M16 3h5v5",
+        "M21 3 9 15"
+    ),
+    "rotate-ccw" to listOf(
+        "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
+        "M3 3v5h5"
+    ),
+    "shredder" to listOf(
+        "M4 13V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v5",
+        "M14 2v5a1 1 0 0 0 1 1h5",
+        "M10 22v-5",
+        "M14 19v-2",
+        "M18 20v-3",
+        "M2 13h20",
+        "M6 20v-3"
+    ),
+    "check-check" to listOf(
+        "M18 6 7 17l-5-5",
+        "m22 10-7.5 7.5L13 16"
+    ),
+    "check" to listOf(
+        "M20 6 9 17l-5-5"
+    ),
+    // expand: 네 모서리에서 바깥으로 벌어지는 화살표 (구 minimize-2 자리)
+    "expand" to listOf(
+        "m15 15 6 6",
+        "m15 9 6-6",
+        "M21 16v5h-5",
+        "M21 8V3h-5",
+        "M3 16v5h5",
+        "m3 21 6-6",
+        "M3 8V3h5",
+        "M9 9 3 3"
+    ),
+    "chevron-right" to listOf(
+        "m9 18 6-6-6-6"
+    ),
+    "chevron-left" to listOf(
+        "m15 18-6-6 6-6"
+    ),
+    "chevron-last" to listOf(
+        "m7 18 6-6-6-6",
+        "M17 6v12"
+    ),
+    "x" to listOf(
+        "M18 6 6 18",
+        "m6 6 12 12"
+    ),
+    "save" to listOf(
+        "M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
+        "M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7",
+        "M7 3v4a1 1 0 0 0 1 1h7"
+    ),
+    "undo" to listOf(
+        "M3 7v6h6",
+        "M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"
+    ),
+    "redo" to listOf(
+        "M21 7v6h-6",
+        "M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"
+    ),
+    "undo-2" to listOf(
+        "M9 14 4 9l5-5",
+        "M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11"
+    )
+)
+
+object LucideIcons {
+    // (이름, 선 굵기) 조합별로 ImageVector를 한 번만 만들고 재사용한다.
+    private val cache = HashMap<String, ImageVector>()
+
+    /** 공식 SVG 원문이 등록된 아이콘이면 ImageVector를, 아니면 null을 돌려준다. */
+    fun get(name: String, strokeWidth: Float = 2f): ImageVector? {
+        val paths = LUCIDE_SVG_PATHS[name] ?: return null
+        val key = "$name@$strokeWidth"
+        synchronized(cache) {
+            cache[key]?.let { return it }
+            val built = build(name, paths, strokeWidth)
+            cache[key] = built
+            return built
+        }
+    }
+
+    fun has(name: String): Boolean = LUCIDE_SVG_PATHS.containsKey(name)
+
+    val names: Set<String> = LUCIDE_SVG_PATHS.keys
+
+    private fun build(name: String, paths: List<String>, strokeWidth: Float): ImageVector {
+        val builder = ImageVector.Builder(
+            name = "Lucide.$name",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        )
+        paths.forEach { data ->
+            builder.addPath(
+                pathData = PathParser().parsePathString(data).toNodes(),
+                fill = SolidColor(Color.Transparent),
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = strokeWidth,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            )
+        }
+        return builder.build()
+    }
+}

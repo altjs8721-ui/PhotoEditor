@@ -67,9 +67,9 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -192,7 +192,7 @@ private fun restoredLocationName(relativePath: String): String {
 private fun restoredLocationKind(relativePath: String): String = trashPhotoTypeIcon(relativePath)
 
 private fun buildRestoredLocations(photos: List<RestoredPhoto>): List<RestoredLocation> {
-    val order = mapOf("crop" to 0, "minimize-2" to 1, "camera" to 2)
+    val order = mapOf("crop" to 0, "expand" to 1, "camera" to 2)
     return photos
         .groupBy { it.entry.relativePath }
         .map { (path, items) ->
@@ -215,14 +215,14 @@ private fun formatBytes(bytes: Long): String = when {
 private fun trashPhotoTypeIcon(relativePath: String): String {
     val path = relativePath.trim('/')
     return when {
-        path.startsWith("Pictures/PhotoEditor/Upload/") || path == "Pictures/PhotoEditor/Upload" -> "minimize-2"
+        path.startsWith("Pictures/PhotoEditor/Upload/") || path == "Pictures/PhotoEditor/Upload" -> "expand"
         path == "Pictures/PhotoEditor" || path.startsWith("Pictures/PhotoEditor/") -> "crop"
         else -> "camera"
     }
 }
 
 private fun trashTypeLabel(relativePath: String): String = when (trashPhotoTypeIcon(relativePath)) {
-    "minimize-2" -> "용량"
+    "expand" -> "용량"
     "crop" -> "편집"
     else -> "원본"
 }
@@ -239,7 +239,7 @@ private const val MAX_ALBUM_LOCATION_BUCKETS = 8
 private fun trashFilterMatches(relativePath: String, subFilter: String): Boolean = when (subFilter) {
     TRASH_FILTER_ORIGINAL -> trashPhotoTypeIcon(relativePath) == "camera"
     TRASH_FILTER_EDITED -> trashPhotoTypeIcon(relativePath) == "crop"
-    TRASH_FILTER_COMPRESSED -> trashPhotoTypeIcon(relativePath) == "minimize-2"
+    TRASH_FILTER_COMPRESSED -> trashPhotoTypeIcon(relativePath) == "expand"
     else -> true
 }
 
@@ -2350,14 +2350,14 @@ private fun TrashScreenContent(
                                 listOf(
                                     Triple(TRASH_FILTER_ALL, "전체", null),
                                     Triple(TRASH_FILTER_EDITED, "편집", "crop"),
-                                    Triple(TRASH_FILTER_COMPRESSED, "용량", "minimize-2")
+                                    Triple(TRASH_FILTER_COMPRESSED, "용량", "expand")
                                 )
                             } else {
                                 listOf(
                                     Triple(TRASH_FILTER_ALL, "전체", null),
                                     Triple(TRASH_FILTER_ORIGINAL, "원본", "camera"),
                                     Triple(TRASH_FILTER_EDITED, "편집", "crop"),
-                                    Triple(TRASH_FILTER_COMPRESSED, "용량", "minimize-2")
+                                    Triple(TRASH_FILTER_COMPRESSED, "용량", "expand")
                                 )
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2473,14 +2473,14 @@ private fun RestoredPreviewContent(
         listOf(
             Triple(TRASH_FILTER_ALL, "전체", null),
             Triple(TRASH_FILTER_EDITED, "편집", "crop"),
-            Triple(TRASH_FILTER_COMPRESSED, "용량", "minimize-2")
+            Triple(TRASH_FILTER_COMPRESSED, "용량", "expand")
         )
     } else {
         listOf(
             Triple(TRASH_FILTER_ALL, "전체", null),
             Triple(TRASH_FILTER_ORIGINAL, "원본", "camera"),
             Triple(TRASH_FILTER_EDITED, "편집", "crop"),
-            Triple(TRASH_FILTER_COMPRESSED, "용량", "minimize-2")
+            Triple(TRASH_FILTER_COMPRESSED, "용량", "expand")
         )
     }
 
@@ -2557,12 +2557,12 @@ private fun RestoredLocationHeader(location: RestoredLocation, onOpen: () -> Uni
     val kind = restoredLocationKind(location.relativePath)
     val badgeBackground = when (kind) {
         "crop" -> Color(0xFFEAF1FF)
-        "minimize-2" -> Color(0xFFF0EAFF)
+        "expand" -> Color(0xFFF0EAFF)
         else -> Color(0xFFF1F2F2)
     }
     val badgeContent = when (kind) {
         "crop" -> Color(0xFF3478D4)
-        "minimize-2" -> Color(0xFF7A5AF8)
+        "expand" -> Color(0xFF7A5AF8)
         else -> Muted
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -3715,8 +3715,21 @@ private fun IconAction(name: String, enabled: Boolean, onClick: () -> Unit) {
     }
 }
 
+// 아이콘 자체에 애니메이션(수축·회전·반전·기울기·복원)이 있어 ImageVector 대신 Canvas로 그리는 이름들.
+private val CanvasAnimatedIcons = setOf("crop", "rotate", "flip", "tilt", "restore")
+
 @Composable
 private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color = Ink, strokeWidth: Float = 2f, cropConverge: Float = 0f) {
+    // 공식 Lucide SVG 원문을 ImageVector로 옮긴 아이콘은 원본 형태 그대로 그린다.
+    // color는 Icon의 tint로, strokeWidth는 (이름, 굵기) 조합별 ImageVector로 반영한다.
+    // crop/rotate/flip/tilt/restore는 아이콘 고유 애니메이션이 있어 아래 Canvas 구현을 유지한다.
+    val vector = remember(name, strokeWidth) {
+        if (name in CanvasAnimatedIcons) null else LucideIcons.get(name, strokeWidth)
+    }
+    if (vector != null) {
+        Icon(imageVector = vector, contentDescription = null, modifier = modifier, tint = color)
+        return
+    }
     Canvas(modifier) {
         val sx = size.width / 24f
         val sy = size.height / 24f
@@ -3724,97 +3737,13 @@ private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color
             val path = Path().apply { moveTo(xy[0] * sx, xy[1] * sy); for (i in 2 until xy.size step 2) lineTo(xy[i] * sx, xy[i + 1] * sy) }
             drawPath(path, color, style = Stroke(width = strokeWidth * sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
         }
-        fun circle(cx: Float, cy: Float, r: Float, start: Float = 0f, sweep: Float = 360f) {
-            val path = Path().apply { arcTo(androidx.compose.ui.geometry.Rect((cx-r)*sx,(cy-r)*sy,(cx+r)*sx,(cy+r)*sy), start, sweep, false) }
-            drawPath(path, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round))
-        }
         when (name) {
-            "check", "check-check", "rotate-ccw", "shredder", "settings", "eye-closed", "folder", "calendar-days", "map-pinned", "pencil-line", "scaling", "camera" -> {
-                val svgPaths = when (name) {
-                    "check" -> listOf("m20 6-11 11-5-5")
-                    "check-check" -> listOf("m18 6-7 7-3-3", "m22 10-7 7-2-2", "m2 13 4 4 2-2")
-                    "rotate-ccw" -> listOf("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8", "M3 3v5h5")
-                    "shredder" -> listOf("M4 13V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v5", "M14 2v5a1 1 0 0 0 1 1h5", "M10 22v-5", "M14 19v-2", "M18 20v-3", "M2 13h20", "M6 20v-3")
-                    "settings" -> listOf("M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915")
-                    "eye-closed" -> listOf("m15 18-.722-3.25", "M2 8a10.645 10.645 0 0 0 20 0", "m20 15-1.726-2.05", "m4 15 1.726-2.05", "m9 18 .722-3.25")
-                    "calendar-days" -> listOf("M8 2v4", "M16 2v4", "M3 10h18", "M5 4h14a2 2 0 0 1 2 2v14H3V6a2 2 0 0 1 2-2Z", "M8 14h.01", "M12 14h.01", "M16 14h.01", "M8 18h.01", "M12 18h.01", "M16 18h.01")
-                    "map-pinned" -> listOf("M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z", "M12 10a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z", "M2 12l2 1", "M22 12l-2 1")
-                    "pencil-line" -> listOf("M12 20h9", "M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z")
-                    "scaling" -> listOf("M21 3 3 21", "M15 3h6v6", "M9 21H3v-6", "M21 3l-7 7", "M3 21l7-7")
-                    "camera" -> listOf("M14 4h-4l-2 3H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2-3z")
-                    else -> listOf("M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l2 2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2Z")
-                }
-                svgPaths.forEach { data ->
-                    val path = PathParser().parsePathString(data).toPath()
-                    path.transform(androidx.compose.ui.graphics.Matrix().apply { scale(sx, sy) })
-                    drawPath(path, color, style = Stroke(width = strokeWidth * sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
-                }
-                if (name == "settings") circle(12f, 12f, 3f)
-                if (name == "camera") circle(12f, 13f, 3f)
-            }
-            "chevron-left" -> line(15f,18f,9f,12f,15f,6f)
-            "chevron-right" -> line(9f,18f,15f,12f,9f,6f)
-            "minimize-2" -> {
-                line(14f,10f,21f,3f)
-                line(14f,4f,14f,10f,20f,10f)
-                line(3f,21f,10f,14f)
-                line(4f,14f,10f,14f,10f,20f)
-            }
-            "undo-2" -> {
-                line(9f,14f,4f,9f,9f,4f)
-                val p = Path().apply {
-                    moveTo(4f*sx,9f*sy)
-                    lineTo(14.5f*sx,9f*sy)
-                    cubicTo(17.54f*sx,9f*sy,20f*sx,11.46f*sy,20f*sx,14.5f*sy)
-                    cubicTo(20f*sx,17.54f*sy,17.54f*sx,20f*sy,14.5f*sx,20f*sy)
-                    lineTo(11f*sx,20f*sy)
-                }
-                drawPath(p, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
-            }
-            "undo" -> {
-                line(3f,7f,3f,13f,9f,13f)
-                val p = Path().apply { moveTo(21f*sx,17f*sy); cubicTo(21f*sx,12f*sy,17f*sx,8f*sy,12f*sx,8f*sy); cubicTo(9.5f*sx,8f*sy,7f*sx,8.8f*sy,6f*sx,10.3f*sy); lineTo(3f*sx,13f*sy) }
-                drawPath(p, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
-            }
-            "redo" -> {
-                line(21f,7f,21f,13f,15f,13f)
-                val p = Path().apply { moveTo(3f*sx,17f*sy); cubicTo(3f*sx,12f*sy,7f*sx,8f*sy,12f*sx,8f*sy); cubicTo(14.5f*sx,8f*sy,17f*sx,8.8f*sy,18f*sx,10.3f*sy); lineTo(21f*sx,13f*sy) }
-                drawPath(p, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
-            }
-            "x" -> { line(18f,6f,6f,18f); line(6f,6f,18f,18f) }
             "restore" -> {
                 val p = Path().apply { moveTo(3f*sx,12f*sy); cubicTo(3f*sx,7f*sy,7f*sx,3f*sy,12f*sx,3f*sy); cubicTo(17f*sx,3f*sy,21f*sx,7f*sy,21f*sx,12f*sy); cubicTo(21f*sx,17f*sy,17f*sx,21f*sy,12f*sx,21f*sy) }
                 drawPath(p, color, style = Stroke(width = strokeWidth*sx, cap = androidx.compose.ui.graphics.StrokeCap.Round))
                 line(3f,3f,3f,8f,8f,8f); line(12f,7f,12f,12f,16f,14f)
             }
             "save-check" -> { line(12.5f,21f,5f,21f,3f,19f,3f,5f,5f,3f,15f,3f,20f,8f,20f,12f); line(7f,3f,7f,7f,8f,8f,15f,8f); line(7f,14f,7f,21f); line(16f,19f,18f,21f,22f,17f) }
-            "save" -> {
-                val paths = listOf(
-                    "M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
-                    "M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7",
-                    "M7 3v4a1 1 0 0 0 1 1h7"
-                )
-                paths.forEach { data ->
-                    val path = PathParser().parsePathString(data).toPath()
-                    path.transform(androidx.compose.ui.graphics.Matrix().apply { scale(sx, sy) })
-                    drawPath(path, color, style = Stroke(width = strokeWidth * sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
-                }
-            }
-            "trash" -> {
-                val paths = listOf(
-                    "M10 11v6",
-                    "M14 11v6",
-                    "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6",
-                    "M3 6h18",
-                    "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"
-                )
-                paths.forEach { data ->
-                    val path = PathParser().parsePathString(data).toPath()
-                    path.transform(androidx.compose.ui.graphics.Matrix().apply { scale(sx, sy) })
-                    drawPath(path, color, style = Stroke(width = strokeWidth * sx, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
-                }
-            }
-            "chevron-last" -> { line(7f,18f,13f,12f,7f,6f); line(17f,6f,17f,18f) }
             "skip" -> { line(6f,5f,12f,12f,6f,19f); line(13f,5f,19f,12f,13f,19f) }
             "rotate" -> {
                 val p = Path().apply {

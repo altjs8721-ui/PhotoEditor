@@ -2116,3 +2116,68 @@ README.TXT에 다시 반영한다.
   3) 여러 폴더 선택/전부 해제 후 갤러리·홈 카드 개수와 빈 상태 문구가 맞는지
   4) 설정·표시할 폴더 선택 화면에서 상단 ‹ 와 시스템 뒤로가기가 각각 home/settings로 돌아가는지
   5) 편집한 사진(Pictures/PhotoEditor 이하)이 폴더 목록과 갤러리에 뜨지 않는지
+
+Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (2026-12-05)
+
+배경
+- 아이콘마다 `LucideIcon`의 `when` 안에 손으로 옮긴 좌표가 흩어져 있어, 공식 Lucide 도형과
+  미세하게 어긋난 아이콘(calendar-days, map-pinned, scaling, pencil-line, camera 등)이 있었다.
+  특히 휴지통 "용량" 배지의 `minimize-2`는 어느 가지에도 없어 아무것도 그려지지 않았다.
+- 공식 Lucide SVG 원문(path/rect/circle)을 `LucideIcons.kt` 한 파일로 모으고,
+  `MainActivity.kt`의 `LucideIcon`이 그 ImageVector를 쓰도록 바꿨다.
+
+1) app/src/main/java/com/photoeditor/app/LucideIcons.kt (신규)
+- `ImageVector.Builder(defaultWidth/Height = 24.dp, viewport 24f x 24f)` +
+  `PathParser().parsePathString(data).toNodes()` + `strokeLineWidth`(기본 2f) +
+  `StrokeCap.Round` / `StrokeJoin.Round`로 공식 SVG 원문을 그대로 옮겼다. (Tov-garden과 같은 방식)
+- path의 색은 검정 SolidColor로 두고, 실제 색은 `Icon(tint = color)`로 준다.
+  `strokeWidth`가 2f가 아닌 호출(2.4f, 2.5f)도 어색하지 않도록 `(이름, 굵기)` 조합별로
+  ImageVector를 만들어 캐시한다(`LucideIcons.get(name, strokeWidth)`).
+- `<circle>`/`<rect>`는 같은 도형의 path로 변환해 넣었다.
+  · calendar-days의 `<rect x="3" y="3" width="18" height="18" rx="2"/>` →
+    `M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z`
+  · 원은 `M cx cy-r a r r 0 1 0 0 2r a r r 0 1 0 0 -2r Z` 형태
+    (map-pinned r=2 @12,8 / settings r=3 @12,12 / camera r=3 @12,13)
+- 등록한 아이콘 24종:
+  calendar-days, map-pinned, settings, camera, crop(정적), trash, eye-closed, folder, plus,
+  pencil-line, scaling, rotate-ccw, shredder, check-check, check, expand, chevron-right,
+  chevron-left, chevron-last, x, save, undo, redo, undo-2
+- 애니메이션이 필요한 crop/rotate/flip/tilt/restore는 여기 넣지 않고(정적 crop만 등록)
+  MainActivity의 Canvas 구현을 그대로 쓴다. `CanvasAnimatedIcons` 집합이 그 5종을 표시한다.
+
+2) MainActivity.kt
+- `LucideIcon(name, modifier, color, strokeWidth, cropConverge)` 시그니처는 그대로 두고,
+  안쪽에서 `LucideIcons.get(name, strokeWidth)`가 있으면
+  `Icon(imageVector = it, contentDescription = null, modifier = modifier, tint = color)`로 그리고,
+  없으면 기존 `Canvas` 구현으로 떨어진다.
+- Canvas 쪽에는 crop/rotate/flip/tilt/restore 5종과 save-check/skip만 남겼다.
+  · crop: `cropConverge`로 두 모서리가 중앙(12,12)으로 0.22만큼 수축하는 애니메이션 그대로
+  · rotate/flip/tilt: `EditorToolButton`·툴 선택 아이콘의 `graphicsLayer` 회전/반전/기울기 그대로
+  · restore: 되돌리기 아이콘 그대로
+- `minimize-2` 문자열을 모두 `expand`로 교체(휴지통 유형 아이콘, 유형 라벨, 필터,
+  배지 배경/글자색, 정렬 순서 키 포함). 해당 자리는 공식 `expand`(네 모서리 바깥 화살표)로 그려진다.
+- 휴지통 "용량" 배지/필터의 `expand`는 이제 실제로 보인다.
+- `plus` 아이콘을 공식 원문으로 등록해 "새 편집 앨범 만들기" 버튼 아이콘이 처음으로 보인다.
+- 쓰지 않게 된 `PathParser` import와 `circle()` 헬퍼를 정리했다.
+
+3) 검증
+- `app/src/test/java/com/photoeditor/app/LucideIconsTest.kt` 추가
+  · 24종 전부 `ImageVector`가 만들어지고 path가 비지 않는지
+  · 모든 path 원문이 `PathParser`로 해석되는지(문자열 오타로 인한 런타임 크래시 예방)
+  · calendar-days의 점 6개가 `M8 13h.01` → `RelativeHorizontalTo(0.01)`로 남아 있는지
+  · map-pinned 3 / settings 2 / camera 2 / calendar-days 10 / expand 8 서브패스인지
+  · 결과: 4개 테스트 모두 통과 (`testDebugUnitTest`)
+
+빌드 확인 (2026-12-05)
+
+- 명령: JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1
+- 결과: BUILD SUCCESSFUL (Kotlin 컴파일·dex·패키징 완료). 남은 경고는 기존 ExifInterface deprecated 2건뿐이다.
+- `testDebugUnitTest`: BUILD SUCCESSFUL (LucideIconsTest 4/4 통과)
+- 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
+  1) 위쪽 설정(톱니)·달력(날짜)·지도핀(위치) 아이콘이 이전보다 매끄러운 공식 형태인지,
+     달력의 점 3x2 6개가 또렷이 찍히는지
+  2) 휴지통 "용량" 배지·필터에 expand 아이콘이 보이는지
+  3) "새 편집 앨범 만들기" 버튼에 plus가 보이는지
+  4) 편집 화면 도구 5종(자르기 수축 애니메이션, 회전 회전 애니메이션, 반전 Y축 모션,
+     기울기 흔들림, 되돌리기)이 그대로 동작하는지
+  5) 13dp/12dp/17dp 등 작은 크기에서도 선 굵기·점이 뭉개지지 않는지

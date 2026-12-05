@@ -171,6 +171,22 @@ internal val LUCIDE_SVG_PATHS: Map<String, List<String>> = mapOf(
     "undo-2" to listOf(
         "M9 14 4 9l5-5",
         "M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11"
+    ),
+    // ellipsis-vertical: 편집 앨범 상단 더보기(⋮). 사용자가 준 공식 원문
+    // <circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/>
+    // 세 원을 위 변환 규칙(circle → path)대로 옮겼다.
+    "ellipsis-vertical" to listOf(
+        "M12 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2Z",
+        "M12 4a1 1 0 1 0 0 2a1 1 0 1 0 0-2Z",
+        "M12 18a1 1 0 1 0 0 2a1 1 0 1 0 0-2Z"
+    ),
+    // archive: 앨범 백업 메뉴. 사용자가 준 공식 원문
+    // <rect width="20" height="5" x="2" y="3" rx="1"/> + <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/> + <path d="M10 12h4"/>
+    // rect는 위 변환 규칙(모서리 라운드를 arc로 편 path)대로 옮겼다.
+    "archive" to listOf(
+        "M3 3h18a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z",
+        "M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8",
+        "M10 12h4"
     )
 )
 

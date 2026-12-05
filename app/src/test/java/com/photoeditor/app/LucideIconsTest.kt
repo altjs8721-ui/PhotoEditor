@@ -127,6 +127,33 @@ class LucideIconsTest {
     }
 
     @Test
+    fun ellipsisVerticalKeepsTheOfficialThreeDots() {
+        // 편집 앨범 상단 더보기(⋮): 공식 ellipsis-vertical의 원 세 개(cx=12, cy=5/12/19, r=1)
+        assertEquals(3, LUCIDE_SVG_PATHS.getValue("ellipsis-vertical").size)
+        assertEquals(3, LucideIcons.get("ellipsis-vertical")!!.root.size)
+        assertEquals(
+            listOf(
+                "M12 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2Z",
+                "M12 4a1 1 0 1 0 0 2a1 1 0 1 0 0-2Z",
+                "M12 18a1 1 0 1 0 0 2a1 1 0 1 0 0-2Z"
+            ),
+            LUCIDE_SVG_PATHS.getValue("ellipsis-vertical")
+        )
+    }
+
+    @Test
+    fun archiveKeepsTheOfficialLidBodyAndLine() {
+        // 백업 메뉴: 공식 archive의 뚜껑(rect rx=1) + 몸통 + 손잡이 선
+        assertEquals(3, LUCIDE_SVG_PATHS.getValue("archive").size)
+        assertEquals(3, LucideIcons.get("archive")!!.root.size)
+        assertEquals(
+            "M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8",
+            LUCIDE_SVG_PATHS.getValue("archive")[1]
+        )
+        assertEquals("M10 12h4", LUCIDE_SVG_PATHS.getValue("archive")[2])
+    }
+
+    @Test
     fun circleAndRectIconsKeepTheirSubPaths() {
         assertEquals(3, LUCIDE_SVG_PATHS.getValue("map-pinned").size)
         assertEquals(2, LUCIDE_SVG_PATHS.getValue("settings").size)

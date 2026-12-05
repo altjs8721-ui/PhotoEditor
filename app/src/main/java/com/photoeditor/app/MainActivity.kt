@@ -79,6 +79,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -763,7 +765,7 @@ private fun PhotoEditorApp() {
         // 표시 대상에서 빠진 폴더의 사진은 선택 상태에서도 제거한다.
         selected.removeAll { uri -> photos.any { it.uri == uri && !isGalleryVisiblePath(it.relativePath, next) } }
     }
-    var screen by remember { mutableStateOf("home") } // home, gallery, editAlbums, uploadAlbums, albumPhotos, trash, trashAlbumPhotos, restoredPreview
+    var screen by remember { mutableStateOf("home") } // home, gallery, editAlbums, uploadAlbums, albumPhotos, backup, trash, trashAlbumPhotos, restoredPreview
     // Track the previous screen so leaving either album list always clears its management selection.
     var previousScreen by remember { mutableStateOf(screen) }
     var activeAlbum by remember { mutableStateOf<PhotoAlbum?>(null) }
@@ -843,6 +845,8 @@ private fun PhotoEditorApp() {
     var mergeAlbumLocationHint by remember { mutableStateOf("위치 확인 중...") }
     var mergeInProgress by remember { mutableStateOf(false) }
     var showDeleteAlbumDialog by remember { mutableStateOf(false) }
+    // 편집 앨범 상단 ⋮ 더보기 메뉴 팝업
+    var showAlbumOverflowMenu by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     // 편집 화면의 현재 사진에 변경 사항이 있는지, 저장이 진행 중인지.
     // 시스템 뒤로가기에서 확인 팝업 없이 나갈지 판단하는 데 쓴다.
@@ -1110,6 +1114,23 @@ private fun PhotoEditorApp() {
             .trim(',')
             .trim()
         return TextFieldValue(cleaned, selection = TextRange(cleaned.length))
+    }
+
+    // 이름 변경 팝업을 연다. 선택한 앨범의 현재 이름을 넣고, 날짜·위치 추천을 확인해 채운다.
+    fun openRenameAlbumDialog() {
+        val selectedPath = selectedAlbumPaths.firstOrNull() ?: return
+        val albumPhotosForRename = photos.filter { it.relativePath == selectedPath }
+        if (albumPhotosForRename.isEmpty()) return
+        val albumName = selectedPath.trimEnd('/').substringAfterLast('/')
+        renameAlbumName = albumName
+        renameAlbumNameField = TextFieldValue(albumName, selection = TextRange(albumName.length))
+        renameAlbumLocationLabel = "위치 확인 중..."
+        renameAlbumDateLabel = "날짜 확인 중..."
+        showRenameAlbumDialog = true
+        scope.launch {
+            renameAlbumLocationLabel = resolveAlbumLocation(albumPhotosForRename)
+            renameAlbumDateLabel = resolveAlbumDateInfo(albumPhotosForRename).second
+        }
     }
 
     // 병합 팝업을 연다. 선택한 앨범 전체 사진에서 날짜·도시 후보를 모아 기본값과 칩으로 보여 준다.
@@ -1688,6 +1709,7 @@ private fun PhotoEditorApp() {
             "visibleFolders" -> "settings"
             "settings" -> "home"
             "albumPhotos" -> if (activeAlbum?.relativePath?.startsWith("Pictures/PhotoEditor/Upload/") == true) "uploadAlbums" else "editAlbums"
+            "backup" -> "editAlbums"
             "trashAlbumPhotos" -> "trash"
             "restoredPreview" -> if (restoredOriginScreen == "trashAlbumPhotos" &&
                 trashedPhotos.any { it.relativePath == activeTrashAlbumPath }
@@ -1864,7 +1886,9 @@ private fun PhotoEditorApp() {
                         }
                     }
                 }
-                AnimatedVisibility(visible = (screen == "editAlbums" || screen == "uploadAlbums") && albumManagementMode) {
+                AnimatedVisibility(visible = screen == "uploadAlbums" && albumManagementMode) {
+                    // 편집 앨범(editAlbums)은 하단 선택 바를 두지 않는다. 관리 동작은 상단 ⋮ 더보기 메뉴로 옮겼고,
+                    // 업로드용 앨범(uploadAlbums)의 기존 선택 바는 그대로 둔다.
                     SlimSelectionBar(
                         badgeText = "${selectedAlbumPaths.size}개 선택됨",
                         modifier = Modifier.fillMaxWidth()
@@ -1928,6 +1952,7 @@ private fun PhotoEditorApp() {
                                         "visibleFolders" -> "settings"
                                         "settings" -> "home"
                                         "albumPhotos" -> if (activeAlbum?.relativePath?.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/") == true) "uploadAlbums" else "editAlbums"
+                                        "backup" -> "editAlbums"
                                         "trashAlbumPhotos" -> "trash"
                                         "restoredPreview" -> if (restoredOriginScreen == "trashAlbumPhotos" &&
                                             trashedPhotos.any { it.relativePath == activeTrashAlbumPath }
@@ -1949,6 +1974,7 @@ private fun PhotoEditorApp() {
                             "gallery" -> "갤러리 사진 보기"
                             "editAlbums" -> "편집한 사진"
                             "uploadAlbums" -> "업로드용 사진"
+                            "backup" -> "백업"
                             "albumPhotos" -> activeAlbum?.let { selectedAlbum ->
                                 (editAlbums + uploadAlbums).firstOrNull { it.relativePath == selectedAlbum.relativePath }?.name ?: selectedAlbum.name
                             } ?: "앨범"
@@ -1980,6 +2006,60 @@ private fun PhotoEditorApp() {
                                 "check-check", Modifier.size(23.dp),
                                 color = if (trashAllDisplayedSelected) Accent else Ink
                             )
+                        }
+                    }
+                    if (screen == "editAlbums" && showsAlbumOverflowButton(albumManagementMode, selectedAlbumPaths.size)) {
+                        // 앨범 선택 중에만 나타나는 ⋮. 하단 바 대신 이 메뉴 하나에 관리 동작을 모았다.
+                        Spacer(Modifier.weight(1f))
+                        Box {
+                            Box(
+                                Modifier.size(44.dp).clip(CircleShape)
+                                    .clickable { showAlbumOverflowMenu = true }
+                                    .semantics { contentDescription = "더보기" },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                LucideIcon("ellipsis-vertical", Modifier.size(24.dp))
+                            }
+                            DropdownMenu(
+                                expanded = showAlbumOverflowMenu,
+                                onDismissRequest = { showAlbumOverflowMenu = false },
+                                shape = RoundedCornerShape(16.dp),
+                                containerColor = Color.White
+                            ) {
+                                ALBUM_OVERFLOW_ORDER.forEach { action ->
+                                    val enabled = isAlbumOverflowActionEnabled(action, selectedAlbumPaths.size)
+                                    val contentColor = when {
+                                        !enabled -> Muted.copy(alpha = 0.45f)
+                                        action == AlbumOverflowAction.DELETE -> Color(0xFFC65C5C)
+                                        else -> Ink
+                                    }
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                action.label,
+                                                color = contentColor,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            LucideIcon(action.icon, Modifier.size(19.dp), color = contentColor)
+                                        },
+                                        enabled = enabled,
+                                        onClick = {
+                                            showAlbumOverflowMenu = false
+                                            when (action) {
+                                                AlbumOverflowAction.BACKUP -> screen = "backup"
+                                                AlbumOverflowAction.RESIZE ->
+                                                    infoMessage = "용량 조절 기능은 추후 연결할 예정입니다."
+                                                AlbumOverflowAction.RENAME -> openRenameAlbumDialog()
+                                                AlbumOverflowAction.MERGE -> openMergeAlbumsDialog()
+                                                AlbumOverflowAction.DELETE -> showDeleteAlbumDialog = true
+                                            }
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                     if (screen == "gallery") {
@@ -2306,6 +2386,12 @@ private fun PhotoEditorApp() {
                                     }
                                 }
                             }
+                        }
+                    }
+                    "backup" -> {
+                        // 실제 ZIP 생성·저장·이력은 다음 단계다. 지금은 이동·뒤로가기만 확인하는 빈 화면.
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("백업 기능 준비 중", color = Muted, fontSize = 14.sp)
                         }
                     }
                     "albumPhotos" -> {

@@ -2710,3 +2710,70 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
   3) 사진이 8장·10장처럼 4의 배수가 아닐 때 마지막 줄이 자연스러운지
   4) 하단 "편집한 사진 / 업로드용 사진" 카드 썸네일이 찌그러지거나 잘리지 않는지
   5) 글자 크기를 크게 설정해도 4줄이 잘리지 않는지
+
+
+============================================================
+[2026-12-05 편집 앨범 ⋮ 메뉴 통합 · 빈 백업 화면]
+============================================================
+
+1) 무엇이 바뀌었나
+
+- 편집 앨범(editAlbums) 화면의 하단 2단 선택 바를 없앴다. 앨범을 길게 눌러
+  고르는 흐름은 그대로이고, 고른 뒤 할 일은 상단 오른쪽 ⋮ 메뉴 하나로 모았다.
+- ⋮ 버튼은 앨범을 고르는 중(albumManagementMode 또는 선택 1개 이상)에만
+  나타난다. 누르면 아래 다섯 항목이 순서대로 열리고, 고른 앨범 수에 따라
+  켜지고 꺼진다.
+  1) 백업 (archive) - 1개 이상. 누르면 백업 화면(screen = "backup")으로 간다.
+  2) 용량 조절 (scaling) - 1개만. 아직 기능이 없어 "용량 조절 기능은 추후
+     연결할 예정입니다." 안내만 띄운다. 나중에 하단으로 다시 내보낼 자리라
+     계산·파일 처리는 넣지 않았다.
+  3) 이름 변경 (pencil-line) - 1개만. 기존 앨범명 변경 팝업을 그대로 연다.
+  4) 병합 (merge) - 2개 이상. 기존 병합 팝업을 그대로 연다.
+  5) 삭제 (trash) - 1개 이상, #C65C5C 강조색. 기존 앨범 삭제 팝업을 연다.
+- 아이콘은 Lucide 공식 원문을 그대로 등록했다.
+  · ellipsis-vertical: <circle cx="12" cy="12" r="1"/> 등 원 세 개
+  · archive: <rect width="20" height="5" x="2" y="3" rx="1"/> + 몸통 + 손잡이 선
+  LucideIcons.kt의 기존 규칙대로 circle/rect는 같은 도형의 path로 옮겨 넣고,
+  원문은 주석으로 남겼다.
+- 빈 백업 화면(screen = "backup")을 추가했다. 상단은 ‹ + "백업", 본문은
+  가운데 "백업 기능 준비 중" 한 줄뿐이다. ZIP 생성·저장·이력 로직은 아직 없다.
+  상단 ‹와 시스템 뒤로가기 모두 editAlbums로 돌아온다.
+- 업로드용 앨범(uploadAlbums) 화면의 하단 선택 바는 그대로 두었다.
+
+2) 선택 상태 규칙
+
+- 백업 화면으로 넘어가면 기존 화면 이동 규칙(LaunchedEffect(screen))에 따라
+  앨범 선택이 풀린다. 백업 화면에서 ‹나 뒤로가기로 돌아오면 선택이 없는
+  평소 앨범 목록으로 복귀한다.
+- 뒤로가기 첫 단계로 선택을 푸는 동작(clearSelectionStep)은 그대로다.
+  editAlbums/uploadAlbums에서 선택이 있으면 먼저 풀리고, 화면은 나가지 않는다.
+
+3) 파일
+
+- LucideIcons.kt: ellipsis-vertical, archive 추가
+- AlbumOverflowMenu.kt (신규): 메뉴 항목·순서·활성 규칙
+  · AlbumOverflowAction(BACKUP, RESIZE, RENAME, MERGE, DELETE)
+  · ALBUM_OVERFLOW_ORDER, isAlbumOverflowActionEnabled(action, selectedCount),
+    showsAlbumOverflowButton(albumManagementMode, selectedCount)
+- MainActivity.kt
+  · 편집 앨범 하단 선택 바 조건에서 editAlbums 제거
+  · 상단 ⋮ 버튼 + DropdownMenu
+  · openRenameAlbumDialog() 분리(하단 바 안에 있던 이름 변경 준비 코드)
+  · screen "backup" 제목·본문, 뒤로가기 규칙 2곳(‹ 버튼 / BackHandler)
+
+4) 검증 (2026-12-05)
+
+- JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest -Pandroid.builder.sdkDownload=false --max-workers=1
+  → BUILD SUCCESSFUL (AlbumMergeTest 11, AlbumOverflowMenuTest 6, DragSelectionTest 22,
+  EditorExitTest 5, ExampleUnitTest 1, HomeGalleryTest 7, LucideIconsTest 11,
+  PhotoViewerInfoTest 6, TiltEditorTest 16 = 85/85)
+  AlbumOverflowMenuTest는 메뉴 5개의 순서·아이콘과 선택 수별 활성 규칙을,
+  LucideIconsTest는 새 아이콘 두 개의 path 수·원문 일부를 확인한다.
+- JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1
+  → BUILD SUCCESSFUL. 경고는 기존 ExifInterface·getLatLong deprecated 두 건뿐이다.
+- 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
+  1) 편집 앨범에서 길게 눌러 앨범을 고르면 하단 바 없이 상단 오른쪽에 ⋮가 뜨는지
+  2) 1개 선택 시 백업·용량 조절·이름 변경·삭제가, 2개 이상에서 병합이 켜지는지
+  3) ⋮ → 백업 -> "백업 기능 준비 중" 화면이 뜨고 ‹와 뒤로가기로 앨범 목록에 돌아오는지
+  4) ⋮ → 삭제가 붉은 글씨로 보이고, 기존 삭제·이름 변경·병합 팝업이 그대로 뜨는지
+  5) 업로드용 사진 화면의 하단 선택 바가 예전처럼 나오는지

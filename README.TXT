@@ -2056,3 +2056,63 @@ README.TXT에 다시 반영한다.
      (1개 선택/여러 개 선택/업로드용 사진에서의 활성화 상태)
   4) 휴지통·휴지통 앨범 상세 선택 → [복원] + [영구 삭제] 배치와 마지막 줄 가림 여부
   5) 세 화면 모두에서 뒤로가기·상단 ‹ 1단계 선택 해제가 그대로 동작하는지
+
+8. 2026-12-05 수정: 숨김 폴더(블랙리스트) → 표시할 폴더 선택(화이트리스트) 전환
+
+1) 방식 전환
+- 기존: 기기 사진 폴더를 모두 보여 주고, 사용자가 고른 폴더만 숨기는 블랙리스트 방식
+  (`hidden_folders`).
+- 변경: 사용자가 고른 폴더의 사진만 "갤러리 사진 보기"에 보여 주는 화이트리스트 방식
+  (`visible_folders`). 설정 메뉴와 화면 이름을 "숨김 폴더 선택"에서 "표시할 폴더 선택"으로
+  바꾸고, 화면 키도 `hiddenFolders` → `visibleFolders`로 정리했다.
+- 판정 함수: `isGalleryVisiblePath(relativePath, visibleFolders)`.
+  `relativePath.trim('/')`가 선택된 폴더 집합에 그대로 들어 있을 때만 표시한다.
+  `Pictures/PhotoEditor` 및 그 하위(편집본·업로드본)는 목록에 넣지 않고 항상 제외한다.
+  그래서 편집한 사진이 갤러리에 같이 뜨던 문제도 함께 정리됐다.
+
+2) 폴더 목록
+- 상위 폴더(DCIM, DCIM/Camera 등)를 쪼개어 중복 나열하지 않고, 기기 사진이 실제로 있는
+  말단 `relativePath`만 중복 없이 뽑아 알파벳순으로 보여 준다.
+- 폴더별 사진 수를 `galleryFolderCounts`로 함께 집계해 행 오른쪽에 "N장"으로 표시한다.
+
+3) 기본값과 저장
+- `SharedPreferences("gallery_visibility")`에 `visible_folders`(StringSet)와
+  `visible_folders_initialized`(Boolean)를 저장한다.
+- 아직 초기화 전이고 기기 사진이 로드되면 기본값을 정한다.
+  `DCIM/Camera`가 있으면 그것만 선택, 없으면 사진이 있는 폴더 전체를 선택.
+  저장 후 초기화 플래그를 true로 두므로, 사용자가 직접 전부 해제해도 다시 덮어쓰지 않는다.
+
+4) 폴더 선택 화면 UI
+- 상단에 안내 1줄: "선택한 폴더의 사진만 갤러리 사진 보기에 표시됩니다."
+- 각 행: 폴더 아이콘 + 왼쪽(굵은 폴더명, 아래 작은 회색 전체 경로) + 오른쪽("N장" + Checkbox).
+  행 전체를 `toggleable`로 눌러 체크/해제한다.
+- 표시할 폴더가 하나도 없으면 "표시할 폴더가 없어요." 안내를 보여 준다.
+- 갤러리 빈 화면에서도 선택된 폴더가 없으면 "표시할 폴더를 먼저 선택해 주세요."와
+  [표시할 폴더 선택] 버튼을 함께 보여 준다.
+
+5) 상단 ‹ 뒤로가기 복구
+- 상단 바 조건을 `if (screen != "home" && screen != "settings" && screen != "hiddenFolders")`에서
+  `if (screen != "home")`으로 바꿔 설정·표시할 폴더 화면에서도 ‹ 버튼이 보이게 했다.
+- ‹ 동작: `visibleFolders` → `settings`, `settings` → `home`.
+  시스템 BackHandler도 같은 매핑(`visibleFolders` → `settings`)으로 동작한다.
+
+6) 기존 동작 보존
+- 사진 편집·저장·원본 보호, 휴지통(복원/영구 삭제/바로보기), 편집한 사진·업로드용 사진
+  앨범, 2단 슬림 선택 바, 뒤로가기 선택 해제 단계(clearSelectionStep)는 그대로다.
+- 홈 "갤러리 사진 보기" 카드의 미리보기·개수·빈 상태도 같은 화이트리스트 필터를 그대로 쓴다.
+  카드 설명 문구는 "선택한 폴더의 사진을 확인하고 편집하세요."로 바꿨다.
+- 아이콘(`LucideIcon`) 구현은 손대지 않았다. 설정 메뉴 아이콘만 `eye-closed` → `folder`로 바꿨다.
+
+빌드 확인 (2026-12-05)
+
+- 실행 환경: JDK 17.0.21.1, Android SDK(compileSdk/targetSdk 37, build-tools 36.0.0)
+- 명령: JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1
+- 결과: BUILD SUCCESSFUL (1m 43s, Kotlin 컴파일·dex·패키징 완료)
+- 남은 경고는 기존 ExifInterface.getLatLong / TAG_ISO_SPEED_RATINGS deprecated 2건뿐이다.
+- 실기기(갤럭시) 동작은 아직 확인하지 않았다. 다음 항목은 실기기 확인이 필요하다.
+  1) 첫 실행 시 표시할 폴더가 DCIM/Camera만 선택되고, 갤러리에 그 폴더 사진만 보이는지
+     (DCIM/Camera가 없는 기기에서는 전체 폴더가 기본 선택되는지)
+  2) 설정 → 표시할 폴더 선택: 폴더별 "N장" 수, 행 전체 탭으로 체크/해제, 앱 재시작 후 유지
+  3) 여러 폴더 선택/전부 해제 후 갤러리·홈 카드 개수와 빈 상태 문구가 맞는지
+  4) 설정·표시할 폴더 선택 화면에서 상단 ‹ 와 시스템 뒤로가기가 각각 home/settings로 돌아가는지
+  5) 편집한 사진(Pictures/PhotoEditor 이하)이 폴더 목록과 갤러리에 뜨지 않는지

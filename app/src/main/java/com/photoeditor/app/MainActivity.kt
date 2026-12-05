@@ -250,12 +250,6 @@ private fun trashExpiryLabel(expiresAt: Long): String {
     return if (days <= 0) "오늘 만료" else "D-$days"
 }
 
-private fun isPhotoEditorAlbumPath(relativePath: String): Boolean {
-    val path = relativePath.trim('/')
-    return path.startsWith("Pictures/PhotoEditor/") &&
-            path != "Pictures/PhotoEditor/Upload" &&
-            path != "Pictures/PhotoEditor"
-}
 private data class EditState(val rotation: Int = 0, val flipX: Boolean = false, val flipY: Boolean = false, val tiltDegrees: Float = 0f, val cropRatio: String? = null, val cropCircle: Boolean = false, val cropX: Float = 0f, val cropY: Float = 0f, val cropScale: Float = 1f, val cropContentScale: Float = 1f) {
     val changed: Boolean get() = rotation != 0 || flipX || flipY || kotlin.math.abs(tiltDegrees) > 0.01f || cropRatio != null || cropCircle
 }
@@ -386,11 +380,21 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun isHiddenPhotoFolder(relativePath: String, hiddenFolders: Set<String>): Boolean {
-    val path = relativePath.trim('/')
-    // PhotoEditor albums are app-managed and must remain visible even when a parent folder is hidden.
-    if (path == "Pictures/PhotoEditor" || path.startsWith("Pictures/PhotoEditor/")) return false
-    return hiddenFolders.any { folder -> path == folder || path.startsWith("$folder/") }
+private const val PHOTO_EDITOR_FOLDER = "Pictures/PhotoEditor"
+
+// 앱이 만드는 편집본·업로드본 폴더는 갤러리와 폴더 선택 목록에서 항상 제외한다.
+private fun isPhotoEditorFolderPath(path: String): Boolean {
+    val normalized = path.trim('/')
+    return normalized == PHOTO_EDITOR_FOLDER || normalized.startsWith("$PHOTO_EDITOR_FOLDER/")
+}
+
+private fun galleryFolderPath(relativePath: String): String = relativePath.trim('/')
+
+// 표시할 폴더(화이트리스트) 방식: 선택된 폴더의 사진만 갤러리에 보인다.
+private fun isGalleryVisiblePath(relativePath: String, visibleFolders: Set<String>): Boolean {
+    val path = galleryFolderPath(relativePath)
+    if (path.isEmpty() || isPhotoEditorFolderPath(path)) return false
+    return path in visibleFolders
 }
 
 @Composable
@@ -399,15 +403,21 @@ private fun PhotoEditorApp() {
     val scope = rememberCoroutineScope()
     val photos = remember { mutableStateListOf<PhotoEntry>() }
     val selected = remember { mutableStateListOf<Uri>() }
-    val hiddenPrefs = remember(context) { context.getSharedPreferences("gallery_visibility", android.content.Context.MODE_PRIVATE) }
-    var hiddenFolders by remember { mutableStateOf(hiddenPrefs.getStringSet("hidden_folders", emptySet()).orEmpty().toSet()) }
-    fun toggleHiddenFolder(path: String) {
-        val normalized = path.trim('/')
-        if (normalized == "Pictures/PhotoEditor" || normalized.startsWith("Pictures/PhotoEditor/")) return
-        val next = if (path in hiddenFolders) hiddenFolders - path else hiddenFolders + path
-        hiddenFolders = next
-        hiddenPrefs.edit().putStringSet("hidden_folders", next).apply()
-        selected.removeAll { uri -> photos.any { it.uri == uri && isHiddenPhotoFolder(it.relativePath, next) } }
+    val galleryPrefs = remember(context) { context.getSharedPreferences("gallery_visibility", android.content.Context.MODE_PRIVATE) }
+    var visibleFolders by remember { mutableStateOf(galleryPrefs.getStringSet("visible_folders", emptySet()).orEmpty().toSet()) }
+    var visibleFoldersInitialized by remember { mutableStateOf(galleryPrefs.getBoolean("visible_folders_initialized", false)) }
+    fun toggleVisibleFolder(path: String) {
+        val normalized = galleryFolderPath(path)
+        if (normalized.isEmpty() || isPhotoEditorFolderPath(normalized)) return
+        val next = if (normalized in visibleFolders) visibleFolders - normalized else visibleFolders + normalized
+        visibleFolders = next
+        visibleFoldersInitialized = true
+        galleryPrefs.edit()
+            .putStringSet("visible_folders", next)
+            .putBoolean("visible_folders_initialized", true)
+            .apply()
+        // 표시 대상에서 빠진 폴더의 사진은 선택 상태에서도 제거한다.
+        selected.removeAll { uri -> photos.any { it.uri == uri && !isGalleryVisiblePath(it.relativePath, next) } }
     }
     var screen by remember { mutableStateOf("home") } // home, gallery, editAlbums, uploadAlbums, albumPhotos, trash, trashAlbumPhotos, restoredPreview
     // Track the previous screen so leaving either album list always clears its management selection.
@@ -1147,6 +1157,25 @@ private fun PhotoEditorApp() {
         }
     }
 
+    // 표시할 폴더를 아직 한 번도 정하지 않았다면 기본값을 저장한다.
+    // 기본값은 DCIM/Camera, 없으면 사진이 있는 폴더 전체다.
+    // 사용자가 의도적으로 전부 해제한 경우(초기화 완료)에는 다시 덮어쓰지 않는다.
+    LaunchedEffect(loading, photos.size) {
+        if (loading || visibleFoldersInitialized || photos.isEmpty()) return@LaunchedEffect
+        val folders = photos
+            .map { galleryFolderPath(it.relativePath) }
+            .filter { it.isNotEmpty() && !isPhotoEditorFolderPath(it) }
+            .distinct()
+        if (folders.isEmpty()) return@LaunchedEffect
+        val defaults = if ("DCIM/Camera" in folders) setOf("DCIM/Camera") else folders.toSet()
+        visibleFolders = defaults
+        visibleFoldersInitialized = true
+        galleryPrefs.edit()
+            .putStringSet("visible_folders", defaults)
+            .putBoolean("visible_folders_initialized", true)
+            .apply()
+    }
+
     LaunchedEffect(screen) {
         val wasAlbumList = previousScreen == "editAlbums" || previousScreen == "uploadAlbums"
         if (wasAlbumList && screen != previousScreen) {
@@ -1196,7 +1225,7 @@ private fun PhotoEditorApp() {
         if (clearSelectionStep()) return@BackHandler
         if (screen == "trashAlbumPhotos") selectedTrashUris.clear()
         screen = when (screen) {
-            "hiddenFolders" -> "settings"
+            "visibleFolders" -> "settings"
             "settings" -> "home"
             "albumPhotos" -> if (activeAlbum?.relativePath?.startsWith("Pictures/PhotoEditor/Upload/") == true) "uploadAlbums" else "editAlbums"
             "trashAlbumPhotos" -> "trash"
@@ -1265,22 +1294,22 @@ private fun PhotoEditorApp() {
         }
     } else {
         val currentDevicePhotos = photos.toList()
-        // 앱 전용 편집본/업로드본은 데이터 소스에는 유지하되 일반 갤러리 그리드에서는 제외한다.
-        val galleryPhotos = currentDevicePhotos.filterNot {
-            isPhotoEditorAlbumPath(it.relativePath) || isHiddenPhotoFolder(it.relativePath, hiddenFolders)
-        }
+        // 표시할 폴더(화이트리스트)에 포함된 폴더의 사진만 갤러리에 보여 준다.
+        // 앱 전용 편집본/업로드본(Pictures/PhotoEditor 이하)은 목록에 없으므로 항상 제외된다.
+        val galleryPhotos = currentDevicePhotos.filter { isGalleryVisiblePath(it.relativePath, visibleFolders) }
         val visibleGalleryPhotos = galleryPhotos.filter { photo -> galleryDateFilter?.matches(photo.date) ?: true }
         val latestGalleryPhotos = rememberUpdatedState(visibleGalleryPhotos)
         LaunchedEffect(galleryDateFilter) {
             selected.clear()
             gridState.scrollToItem(0)
         }
-        // Include parent folders so a single selection can hide an entire tree.
-        val availableFolders = (currentDevicePhotos.flatMap { photo ->
-            val parts = photo.relativePath.trim('/').split('/').filter { it.isNotBlank() }
-            (1..parts.size).map { count -> parts.take(count).joinToString("/") }
-        } + hiddenFolders).distinct()
-            .filterNot { path -> path.trim('/') == "Pictures/PhotoEditor" || path.trim('/').startsWith("Pictures/PhotoEditor/") }
+        // 폴더 선택 목록은 상위 폴더를 쪼개 나열하지 않고, 사진이 실제로 있는 말단 경로만 보여 준다.
+        val galleryFolderCounts = currentDevicePhotos
+            .map { galleryFolderPath(it.relativePath) }
+            .filter { it.isNotEmpty() && !isPhotoEditorFolderPath(it) }
+            .groupingBy { it }
+            .eachCount()
+        val availableFolders = galleryFolderCounts.keys
             .sortedWith(compareBy<String> { it.lowercase(Locale.ROOT) }.thenBy { it })
         val editedPhotos = currentDevicePhotos.filter {
             it.relativePath.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/") &&
@@ -1407,12 +1436,14 @@ private fun PhotoEditorApp() {
                     Modifier.fillMaxWidth().height(44.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (screen != "home" && screen != "settings" && screen != "hiddenFolders") {
+                    if (screen != "home") {
                         Box(
                             Modifier.size(40.dp).clip(CircleShape).clickable {
                                 if (!clearSelectionStep()) {
                                     if (screen == "trashAlbumPhotos") selectedTrashUris.clear()
                                     screen = when (screen) {
+                                        "visibleFolders" -> "settings"
+                                        "settings" -> "home"
                                         "albumPhotos" -> if (activeAlbum?.relativePath?.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/") == true) "uploadAlbums" else "editAlbums"
                                         "trashAlbumPhotos" -> "trash"
                                         "restoredPreview" -> if (restoredOriginScreen == "trashAlbumPhotos" &&
@@ -1431,7 +1462,7 @@ private fun PhotoEditorApp() {
                     Text(
                         when (screen) {
                             "settings" -> "설정"
-                            "hiddenFolders" -> "숨김 폴더 선택"
+                            "visibleFolders" -> "표시할 폴더 선택"
                             "gallery" -> "갤러리 사진 보기"
                             "editAlbums" -> "편집한 사진"
                             "uploadAlbums" -> "업로드용 사진"
@@ -1498,33 +1529,49 @@ private fun PhotoEditorApp() {
                     "settings" -> {
                         Column(Modifier.fillMaxSize()) {
                             Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE5E8EC)))
-                            Row(Modifier.fillMaxWidth().clickable { screen = "hiddenFolders" }.padding(12.dp),
+                            Row(Modifier.fillMaxWidth().clickable { screen = "visibleFolders" }.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                LucideIcon("eye-closed", Modifier.size(24.dp))
-                                Text("숨김 폴더 선택", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                LucideIcon("folder", Modifier.size(24.dp))
+                                Text("표시할 폴더 선택", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
-                    "hiddenFolders" -> {
+                    "visibleFolders" -> {
                         Column(Modifier.fillMaxSize()) {
                             Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE5E8EC)))
-                            androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize()) {
-                                items(availableFolders.size) { index ->
-                                    val folder = availableFolders[index]
-                                    val checked = folder in hiddenFolders
-                                    Row(Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Checkbox,
-                                        onValueChange = { toggleHiddenFolder(folder) }).padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        LucideIcon("folder", Modifier.size(24.dp))
-                                        Text(
-                                            if (availableFolders.count { it.substringAfterLast('/') == folder.substringAfterLast('/') } > 1) folder else folder.substringAfterLast('/'),
-                                            color = Ink, fontSize = 15.sp, modifier = Modifier.weight(1f).semantics { contentDescription = folder }
-                                        )
-                                        Checkbox(checked = checked, onCheckedChange = null)
+                            Text(
+                                "선택한 폴더의 사진만 갤러리 사진 보기에 표시됩니다.",
+                                color = Muted, fontSize = 13.sp,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                            if (availableFolders.isEmpty()) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("표시할 폴더가 없어요.", color = Muted, fontSize = 14.sp)
+                                }
+                            } else {
+                                androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize()) {
+                                    items(availableFolders.size) { index ->
+                                        val folder = availableFolders[index]
+                                        val checked = folder in visibleFolders
+                                        Row(Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Checkbox,
+                                            onValueChange = { toggleVisibleFolder(folder) }).padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            LucideIcon("folder", Modifier.size(24.dp))
+                                            Column(Modifier.weight(1f).semantics { contentDescription = folder },
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    folder.substringAfterLast('/').ifBlank { folder },
+                                                    color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(folder, color = Muted, fontSize = 12.sp)
+                                            }
+                                            Text("${galleryFolderCounts[folder] ?: 0}장", color = Muted, fontSize = 13.sp)
+                                            Checkbox(checked = checked, onCheckedChange = null)
+                                        }
+                                        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE5E8EC)))
                                     }
-                                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFE5E8EC)))
                                 }
                             }
                         }
@@ -1545,7 +1592,7 @@ private fun PhotoEditorApp() {
                                         Spacer(Modifier.weight(1f))
                                         Text("›", color = Muted, fontSize = 30.sp)
                                     }
-                                    Text("기기의 모든 사진을 확인하고 편집하세요.", color = Muted, fontSize = 13.sp)
+                                    Text("선택한 폴더의 사진을 확인하고 편집하세요.", color = Muted, fontSize = 13.sp)
                                     if (loading) {
                                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                             CircularProgressIndicator(color = Accent)
@@ -1616,15 +1663,23 @@ private fun PhotoEditorApp() {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Text(
-                                        if (hasGalleryAccess) "표시할 사진이 없어요" else "갤러리 사진 접근 권한이 필요해요",
+                                        if (!hasGalleryAccess) "갤러리 사진 접근 권한이 필요해요"
+                                        else if (visibleFolders.isEmpty()) "표시할 폴더가 없어요"
+                                        else "표시할 사진이 없어요",
                                         color = Ink, fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        if (galleryDateFilter != null) "선택한 날짜 범위에 해당하는 사진이 없어요." else if (hasGalleryAccess) "기기에 저장된 사진이 있는지 확인해 주세요." else "모든 사진을 표시하려면 사진 접근을 허용해 주세요.",
+                                        if (!hasGalleryAccess) "모든 사진을 표시하려면 사진 접근을 허용해 주세요."
+                                        else if (visibleFolders.isEmpty()) "표시할 폴더를 먼저 선택해 주세요."
+                                        else if (galleryDateFilter != null) "선택한 날짜 범위에 해당하는 사진이 없어요."
+                                        else "선택한 폴더에 사진이 있는지 확인해 주세요.",
                                         color = Muted, fontSize = 13.sp
                                     )
                                     if (galleryDateFilter != null) {
                                         TextButton(onClick = { galleryDateFilter = null }) { Text("필터 해제") }
+                                    }
+                                    if (hasGalleryAccess && visibleFolders.isEmpty()) {
+                                        TextButton(onClick = { screen = "visibleFolders" }) { Text("표시할 폴더 선택") }
                                     }
                                     if (!hasGalleryAccess) {
                                         Button(onClick = { permissionLauncher.launch(galleryReadPermissions()) }) { Text("갤러리 접근 허용") }

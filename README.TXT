@@ -2299,7 +2299,8 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
     감지된 모든 도시(locality ?: subAdminArea ?: adminArea ?: countryName)를 사진 수 많은 순으로
     중복 없이 전부 칩으로 띄운다. 기존 renameAlbum·새 앨범 팝업은 상위 8개 버킷의 최빈 도시 1개를
     쓰는 동작을 그대로 유지한다(resolveAlbumLocation은 detectAlbumCities의 첫 항목).
-  · GPS가 없으면 "위치 정보 없음"을 안내한다.
+  · GPS가 없으면 "위치 정보 없음", EXIF GPS를 읽는 ACCESS_MEDIA_LOCATION 권한이 없으면
+    "위치 권한 없음"을 안내한다.
 - 폴더명 문자 허용과 중복 이름 예외
   · sanitizeAlbumFolderName은 콤마(,), 물결(~), 공백, 괄호를 그대로 두고 파일시스템 금지 문자
     (/ \ : * ? " < > |)만 제거한다.

@@ -228,7 +228,7 @@ private fun buildRestoredLocations(photos: List<RestoredPhoto>): List<RestoredLo
         .sortedWith(compareBy({ order[restoredLocationKind(it.relativePath)] ?: 3 }, { it.name }))
 }
 
-private fun formatBytes(bytes: Long): String = when {
+internal fun formatBytes(bytes: Long): String = when {
     bytes < 1024L -> "$bytes B"
     bytes < 1024L * 1024L -> String.format(Locale.getDefault(), "%.1f KB", bytes / 1024.0)
     bytes < 1024L * 1024L * 1024L -> String.format(Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024.0))
@@ -851,6 +851,8 @@ private fun PhotoEditorApp() {
     var showDeleteAlbumDialog by remember { mutableStateOf(false) }
     // 편집 앨범 상단 ⋮ 더보기 메뉴 팝업
     var showAlbumOverflowMenu by remember { mutableStateOf(false) }
+    var backupInitialPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var backupStartsOnHistory by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     // 편집 화면의 현재 사진에 변경 사항이 있는지, 저장이 진행 중인지.
     // 시스템 뒤로가기에서 확인 팝업 없이 나갈지 판단하는 데 쓴다.
@@ -2043,8 +2045,7 @@ private fun PhotoEditorApp() {
                             )
                         }
                     }
-                    if (screen == "editAlbums" && showsAlbumOverflowButton(albumManagementMode, selectedAlbumPaths.size)) {
-                        // 앨범 선택 중에만 나타나는 ⋮. 하단 바 대신 이 메뉴 하나에 관리 동작을 모았다.
+                    if (screen == "editAlbums") {
                         Spacer(Modifier.weight(1f))
                         Box {
                             Box(
@@ -2084,7 +2085,11 @@ private fun PhotoEditorApp() {
                                         onClick = {
                                             showAlbumOverflowMenu = false
                                             when (action) {
-                                                AlbumOverflowAction.BACKUP -> screen = "backup"
+                                                AlbumOverflowAction.BACKUP -> {
+                                                    backupInitialPaths = selectedAlbumPaths.toSet()
+                                                    backupStartsOnHistory = false
+                                                    screen = "backup"
+                                                }
                                                 AlbumOverflowAction.RESIZE ->
                                                     infoMessage = "용량 조절 기능은 추후 연결할 예정입니다."
                                                 AlbumOverflowAction.RENAME -> openRenameAlbumDialog()
@@ -2094,6 +2099,16 @@ private fun PhotoEditorApp() {
                                         }
                                     )
                                 }
+                                DropdownMenuItem(
+                                    text = { Text("백업 이력", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium) },
+                                    leadingIcon = { LucideIcon("archive", Modifier.size(19.dp), color = Ink) },
+                                    onClick = {
+                                        showAlbumOverflowMenu = false
+                                        backupInitialPaths = emptySet()
+                                        backupStartsOnHistory = true
+                                        screen = "backup"
+                                    }
+                                )
                             }
                         }
                     }
@@ -2412,10 +2427,13 @@ private fun PhotoEditorApp() {
                         }
                     }
                     "backup" -> {
-                        // 실제 ZIP 생성·저장·이력은 다음 단계다. 지금은 이동·뒤로가기만 확인하는 빈 화면.
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("백업 기능 준비 중", color = Muted, fontSize = 14.sp)
-                        }
+                        BackupScreen(
+                            albums = editAlbums.map { album ->
+                                BackupAlbum(album.name, album.relativePath, album.photos.map { it.uri })
+                            },
+                            initialPaths = backupInitialPaths,
+                            startsOnHistory = backupStartsOnHistory
+                        )
                     }
                     "albumPhotos" -> {
                         val album = activeAlbum

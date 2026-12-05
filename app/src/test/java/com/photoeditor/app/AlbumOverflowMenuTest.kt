@@ -55,13 +55,4 @@ class AlbumOverflowMenuTest {
         assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.MERGE, 2))
         assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.MERGE, 5))
     }
-
-    @Test
-    fun overflowButtonAppearsWhileSelectingAlbums() {
-        assertFalse(showsAlbumOverflowButton(albumManagementMode = false, selectedCount = 0))
-        assertTrue(showsAlbumOverflowButton(albumManagementMode = false, selectedCount = 1))
-        assertTrue(showsAlbumOverflowButton(albumManagementMode = false, selectedCount = 4))
-        // 길게 눌러 선택 모드에 들어간 직후(선택 0개)에도 버튼은 보인다.
-        assertTrue(showsAlbumOverflowButton(albumManagementMode = true, selectedCount = 0))
-    }
 }

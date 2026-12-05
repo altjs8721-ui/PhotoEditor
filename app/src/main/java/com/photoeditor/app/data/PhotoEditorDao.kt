@@ -84,7 +84,7 @@ interface PhotoEditorDao {
     @Query("DELETE FROM edited_photos WHERE editedUri IN (:editedUris)")
     suspend fun deleteByEditedUris(editedUris: List<String>): Int
 
-    // ---- ZIP 백업 이력 (스키마 선반영) ----
+    // ---- ZIP 백업 이력 ----
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBackupHistory(entity: BackupHistoryEntity): Long
@@ -92,7 +92,7 @@ interface PhotoEditorDao {
     /** 앨범 하나의 가장 최근 백업 이력. 없으면 null. */
     @Query(
         "SELECT * FROM backup_history WHERE albumRelativePath = :albumRelativePath " +
-            "ORDER BY backedUpAt DESC LIMIT 1"
+            "ORDER BY backedUpAt DESC, id DESC LIMIT 1"
     )
     suspend fun getLatestBackupForAlbum(albumRelativePath: String): BackupHistoryEntity?
 
@@ -107,6 +107,6 @@ interface PhotoEditorDao {
         newAlbumName: String
     ): Int
 
-    @Query("SELECT * FROM backup_history ORDER BY backedUpAt DESC")
+    @Query("SELECT * FROM backup_history ORDER BY backedUpAt DESC, id DESC")
     suspend fun getAllBackupHistory(): List<BackupHistoryEntity>
 }

@@ -34,7 +34,3 @@ internal fun isAlbumOverflowActionEnabled(action: AlbumOverflowAction, selectedC
         AlbumOverflowAction.RESIZE, AlbumOverflowAction.RENAME -> selectedCount == 1
         AlbumOverflowAction.MERGE -> selectedCount >= 2
     }
-
-/** 앨범을 고르는 중이면 상단 `⋮` 버튼을 보여 준다(선택이 아직 0개인 드래그 시작 순간 포함). */
-internal fun showsAlbumOverflowButton(albumManagementMode: Boolean, selectedCount: Int): Boolean =
-    albumManagementMode || selectedCount > 0

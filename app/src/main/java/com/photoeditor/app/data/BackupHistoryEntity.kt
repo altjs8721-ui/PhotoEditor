@@ -7,7 +7,6 @@ import androidx.room.PrimaryKey
 /**
  * 앨범 하나를 ZIP으로 백업한 이력.
  *
- * 이번 1단계에서는 스키마만 미리 만들어 두고 실제 백업 기능은 붙이지 않는다.
  * `contentSignature`는 사진 목록과 수정 시각으로 만든 서명으로,
  * 다음 백업 때 "이 앨범이 마지막 백업 이후 바뀌었는지"를 판단하는 데 쓴다.
  */
@@ -30,5 +29,6 @@ data class BackupHistoryEntity(
     /** 사진 목록·수정 시각 기반 서명. 백업 후 변경 감지용 */
     val contentSignature: String,
     /** 백업을 마친 시각 */
-    val backedUpAt: Long
+    val backedUpAt: Long,
+    val zipUri: String? = null
 )

@@ -12,7 +12,6 @@ import android.util.Log
  * - 호출은 Dispatchers.IO에서 한다(각 함수는 suspend이고, 부르는 쪽이 IO로 넘긴다).
  * - SQLite의 `IN (?, ?, ...)` 변수 개수 제한(999)을 넘지 않도록 URI 목록을 나눠 실행한다.
  *
- * 이번 1단계에서는 기록·상태 갱신·경로 갱신만 하고, 이 데이터를 읽어 화면에 보여 주지는 않는다.
  */
 object EditHistoryStore {
 
@@ -115,7 +114,7 @@ object EditHistoryStore {
         Log.w(TAG, "앨범 병합에 따른 이력 경로 갱신에 실패했습니다(병합 자체는 정상).", it)
     }.getOrDefault(false)
 
-    /** ZIP 백업 이력 한 건. 백업 기능은 다음 단계에서 붙인다. */
+    /** 완료한 ZIP 백업 이력 한 건. */
     suspend fun recordBackup(context: Context, entity: BackupHistoryEntity): Boolean =
         runCatching { dao(context).insertBackupHistory(entity) }
             .onFailure { Log.w(TAG, "백업 이력 기록에 실패했습니다.", it) }
@@ -126,4 +125,7 @@ object EditHistoryStore {
         runCatching { dao(context).getLatestBackupForAlbum(albumRelativePath) }
             .onFailure { Log.w(TAG, "백업 이력을 읽지 못했습니다.", it) }
             .getOrNull()
+
+    suspend fun readBackupHistory(context: Context): List<BackupHistoryEntity> =
+        dao(context).getAllBackupHistory()
 }

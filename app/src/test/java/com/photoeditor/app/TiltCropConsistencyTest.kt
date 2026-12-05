@@ -1,6 +1,7 @@
 package com.photoeditor.app
 
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.sin
 import org.junit.Assert.assertEquals
@@ -40,8 +41,8 @@ class TiltCropConsistencyTest {
         assertEquals(-7.5f, base.tiltDegrees, 0.001f)
         assertEquals(270, base.rotation)
         assertTrue(base.flipX)
-        // 기울기가 있으면 저장이 남기는 '최대 중심 크롭' 비율을 기준 사진에도 유지해야 한다.
-        assertEquals("3:4", base.cropRatio)
+        // 자르기 비율은 기준 사진에 넣지 않는다. 넣으면 비율을 고를 때마다 사진이 그 비율로 다시 잘린다.
+        assertNull(base.cropRatio)
         // 자르기 프레임·이동·확대는 CropEditor가 직접 그리므로 기준 사진에는 넣지 않는다.
         assertFalse(base.cropCircle)
         assertEquals(0f, base.cropX, 0.0001f)
@@ -65,7 +66,7 @@ class TiltCropConsistencyTest {
             cropContentScale = 1.3f
         )
         assertEquals(
-            state.copy(cropCircle = false, cropX = 0f, cropY = 0f, cropScale = 1f, cropContentScale = 1f),
+            state.copy(cropRatio = null, cropCircle = false, cropX = 0f, cropY = 0f, cropScale = 1f, cropContentScale = 1f),
             cropBaseStateForCrop(state)
         )
     }
@@ -85,6 +86,109 @@ class TiltCropConsistencyTest {
         assertFalse(base.changed)
     }
 
+    // ---------- 1-1. 비율을 바꿔도 기준 사진은 그대로 (이번 버그의 회귀 방지) ----------
+
+    @Test
+    fun changingTheCropRatioKeepsTheBasePhotoFixed() {
+        // 기울기 6°를 준 4:3 사진을 90° 돌린 상태에서, 자르기 화면의 비율을 4:3 → 1:1 → 16:9 → 3:4로 바꾼다.
+        val sourceWidth = 4000
+        val sourceHeight = 3000
+        val rotation = 90
+        val degrees = 6f
+        val (transformedWidth, transformedHeight) = rotatedBitmapBounds(sourceWidth, sourceHeight, rotation + degrees)
+        val baseStates = mutableListOf<EditState>()
+        val baseWindows = mutableListOf<CropPixelWindow>()
+        for (label in listOf("4:3", "1:1", "16:9", "3:4")) {
+            // 비율 칩을 누르면 이동·확대는 초기화된다.
+            val state = EditState(
+                rotation = rotation, tiltDegrees = degrees, cropRatio = label,
+                cropCircle = label == "1:1", cropX = 0f, cropY = 0f, cropScale = 1f, cropContentScale = 1f
+            )
+            val baseState = cropBaseStateForCrop(state)
+            // 기준 사진 상태에 자르기 비율이 남으면 applyTransforms가 비율마다 다른 사진을 만든다.
+            assertNull(baseState.cropRatio)
+            baseStates += baseState
+            baseWindows += tiltedBaseWindow(
+                transformedWidth, transformedHeight, sourceWidth, sourceHeight,
+                baseState.rotation, baseState.tiltDegrees, baseState.cropContentScale
+            )
+        }
+        // 1) 상태가 완전히 같다 → 저장이 만드는 기준 사진도 같다(크기·가로세로 불변).
+        baseStates.forEach { assertEquals(baseStates[0], it) }
+        // 2) 기준 사진 창도 같다.
+        baseWindows.forEach { assertEquals(baseWindows[0], it) }
+        // 3) 기준 사진은 원본 비율(90° 회전 반영)을 유지한다. 4:3 사진을 90° 돌렸으니 3:4.
+        val base = baseWindows[0]
+        assertEquals(3f / 4f, base.width.toFloat() / base.height.toFloat(), 0.01f)
+        // 4) 기울기 내접 사각형이므로 투명 모서리 없이 회전된 사진 안에 들어간다.
+        assertTrue(base.left >= 0 && base.top >= 0)
+        assertTrue(base.left + base.width <= transformedWidth && base.top + base.height <= transformedHeight)
+    }
+
+    @Test
+    fun tiltedBaseWindowIsTheLargestInscribedRectangleOfTheOriginalAspect() {
+        for ((width, height) in listOf(4000 to 3000, 3000 to 4000, 4000 to 4000)) {
+            for (rotation in listOf(0, 90, 180, 270)) {
+                for (degrees in listOf(2.5f, -6f, 11f, 25f)) {
+                    val (tw, th) = rotatedBitmapBounds(width, height, rotation + degrees)
+                    val window = tiltedBaseWindow(tw, th, width, height, rotation, degrees)
+                    val aspect = baseAspectOf(width, height, rotation)
+                    val where = "${width}x$height rot=$rotation $degrees°"
+                    // 원본 비율(회전 반영)을 유지한다.
+                    assertEquals(where, aspect, window.width.toFloat() / window.height.toFloat(), 0.01f)
+                    // 가운데 정렬.
+                    assertTrue(where, abs((window.left + window.width / 2f) - tw / 2f) <= 1.5f)
+                    assertTrue(where, abs((window.top + window.height / 2f) - th / 2f) <= 1.5f)
+                    // 사진 안에 들어가고, 2% 키우면 더는 들어가지 않는다(최대).
+                    val contentWidth = if (rotation % 180 == 0) width.toFloat() else height.toFloat()
+                    val contentHeight = if (rotation % 180 == 0) height.toFloat() else width.toFloat()
+                    assertTrue(
+                        where,
+                        rectFitsInside(window.width * 0.99, window.height * 0.99, degrees, contentWidth, contentHeight)
+                    )
+                    assertFalse(
+                        where,
+                        rectFitsInside(window.width * 1.02, window.height * 1.02, degrees, contentWidth, contentHeight)
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun everyRatioCropsTheFixedBaseTheSameWayTheScreenShowsIt() {
+        // 기울기가 있는 사진의 기준 사진을 고정해 두고, 비율만 바꿔도 CropEditor 화면 프레임과 저장 영역이 일치하는지.
+        val sourceWidth = 4000
+        val sourceHeight = 3000
+        val degrees = 6f
+        val (tw, th) = rotatedBitmapBounds(sourceWidth, sourceHeight, degrees)
+        val base = tiltedBaseWindow(tw, th, sourceWidth, sourceHeight, 0, degrees)
+        val viewportWidth = 1080
+        val viewportHeight = 1600
+        for (label in listOf("1:1", "4:3", "3:4", "16:9", "9:16")) {
+            val ratio = cropRatioValue(label)
+            for (scale in listOf(1f, 0.6f, 0.3f)) {
+                for (contentScale in listOf(1f, 2.2f)) {
+                    val (cropX, cropY) = clampCropPan(
+                        base.width, base.height, viewportWidth, viewportHeight,
+                        ratio, scale, contentScale, 0.4f, -0.3f
+                    )
+                    val state = EditState(
+                        cropRatio = label, cropX = cropX, cropY = cropY,
+                        cropScale = scale, cropContentScale = contentScale
+                    )
+                    val screen = screenCropWindow(state, ratio, base.width, base.height, viewportWidth, viewportHeight)
+                    val saved = savedCropWindow(state, ratio, base.width, base.height)
+                    val where = "$label scale=$scale content=$contentScale"
+                    assertEquals(where, screen[0], saved[0], 0.004f)
+                    assertEquals(where, screen[1], saved[1], 0.004f)
+                    assertEquals(where, screen[2], saved[2], 0.004f)
+                    assertEquals(where, screen[3], saved[3], 0.004f)
+                }
+            }
+        }
+    }
+
     // ---------- 2. 화면 프레임 == 저장 창 ----------
 
     @Test
@@ -93,9 +197,9 @@ class TiltCropConsistencyTest {
         val viewportHeight = 1600
         for (label in listOf("1:1", "3:4", "4:3", "16:9", "9:16")) {
             val ratio = cropRatioValue(label)
-            // 기울기가 있을 때 기준 사진은 이미 자르기 비율의 최대 중심 크롭이다.
+            // 기준 사진은 비율과 무관하게 고정된다(기울기를 구운 사진에서 원본 비율의 최대 내접 사각형).
             val baseWidth = 4000
-            val baseHeight = (baseWidth / ratio).toInt()
+            val baseHeight = 3000
             for (scale in listOf(1f, 0.7f, 0.35f)) {
                 for (contentScale in listOf(1f, 1.8f, 3.2f)) {
                     for ((proposedX, proposedY) in listOf(0f to 0f, 0.25f to -0.2f, -0.9f to 0.9f)) {
@@ -227,6 +331,7 @@ class TiltCropConsistencyTest {
     @Test
     fun tiltPreviewZoomShowsTheSameAreaTheSaveKeeps() {
         // 기울기 도구 화면과 저장이 같은 구도를 보여줘야 [자르기]로 넘어갈 때 사진이 튀지 않는다.
+        // 저장은 (1) 원본 비율의 기울기 내접 사각형(기준 사진) → (2) 그 위의 비율 프레임 순서로 남긴다.
         val cases = listOf(
             4f / 3f to "3:4",
             4f / 3f to "1:1",
@@ -237,13 +342,30 @@ class TiltCropConsistencyTest {
         for ((sourceAspect, label) in cases) {
             val frameAspect = cropRatioValue(label)
             for (degrees in listOf(5f, -12f, 22f)) {
-                // 사진 높이를 1로 둔 정규화 좌표. 저장이 먼저 남기는 비율 크롭의 높이.
+                // 사진 높이를 1로 둔 정규화 좌표.
+                // 저장이 먼저 남기는 기준 사진(원본 비율의 내접 사각형)의 높이와,
+                // 그 기준 사진 위에서 비율 프레임이 차지하는 높이.
+                val baseHeight = tiltBaseHeightNormalized(sourceAspect, degrees)
+                val savedHeight = minOf(baseHeight, baseHeight * sourceAspect.toDouble() / frameAspect.toDouble())
+                // 미리보기 사진(비율 크롭)의 높이를 배율로 나눈 값 = 화면이 프레임 안에 보여주는 높이
                 val ratioCropHeight = minOf(1.0, sourceAspect.toDouble() / frameAspect.toDouble())
-                // 미리보기가 보여주는 영역의 너비
-                val previewWidth = (ratioCropHeight * frameAspect) / tiltPreviewCoverScale(sourceAspect, frameAspect, degrees)
-                // 저장이 남기는 최대 중심 크롭의 너비
-                val inscribed = inscribedTiltCropHeight(frameAspect, degrees, sourceAspect.toDouble(), 1.0, ratioCropHeight)
-                assertEquals("$label $degrees°", inscribed * frameAspect, previewWidth, 0.005)
+                val previewHeight = ratioCropHeight / tiltPreviewCoverScale(sourceAspect, frameAspect, degrees)
+                assertEquals("$label $degrees°", savedHeight, previewHeight, 0.005)
+            }
+        }
+    }
+
+    @Test
+    fun tiltPreviewZoomNeverZoomsOutComparedToTheSave() {
+        // 저장은 기준 사진보다 큰 영역을 담지 않는다. 화면 배율이 1 미만이면 사진이 저장보다 더 넓게 보인다.
+        for (sourceAspect in listOf(1f, 4f / 3f, 3f / 4f, 16f / 9f, 9f / 16f)) {
+            for (label in listOf("1:1", "4:3", "3:4", "16:9", "9:16")) {
+                for (degrees in listOf(0.5f, 6f, -18f, 31f)) {
+                    assertTrue(
+                        "$sourceAspect $label $degrees°",
+                        tiltPreviewCoverScale(sourceAspect, cropRatioValue(label), degrees) >= 1f
+                    )
+                }
             }
         }
     }
@@ -279,7 +401,7 @@ class TiltCropConsistencyTest {
         state = state.copy(tiltDegrees = -3.5f)
         val base = cropBaseStateForCrop(state)
         assertEquals(-3.5f, base.tiltDegrees, 0.001f)
-        assertEquals("3:4", base.cropRatio)
+        assertNull(base.cropRatio)
         assertEquals(1f, base.cropScale, 0.0001f)
         assertEquals(0f, base.cropX, 0.0001f)
         // 기울기 초기화 버튼을 눌렀을 때만 0°가 되고, 그때는 사진 전체가 자르기 기준이 된다.
@@ -330,6 +452,14 @@ class TiltCropConsistencyTest {
             (window.left + window.width / 2f) / bakedWidth,
             (window.top + window.height / 2f) / bakedHeight
         )
+    }
+
+    /** 매트릭스로 회전([degrees])한 비트맵의 크기(안드로이드 createBitmap과 같이 올림). */
+    private fun rotatedBitmapBounds(width: Int, height: Int, degrees: Float): Pair<Int, Int> {
+        val radians = Math.toRadians(degrees.toDouble())
+        val cosA = abs(cos(radians))
+        val sinA = abs(sin(radians))
+        return ceil(width * cosA + height * sinA).toInt() to ceil(width * sinA + height * cosA).toInt()
     }
 
     /** 너비×높이 사각형을 degrees만큼 돌렸을 때 사진 사각형 안에 완전히 들어가는가. */

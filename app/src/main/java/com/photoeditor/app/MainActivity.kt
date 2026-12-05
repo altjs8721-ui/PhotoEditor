@@ -352,13 +352,14 @@ internal data class EditState(val rotation: Int = 0, val flipX: Boolean = false,
  * 저장(applyTransforms)과 같은 함수로 회전·반전·기울기를 미리 구워 두되, 자르기 프레임·이동·확대
  * (cropCircle/cropX/cropY/cropScale/cropContentScale)는 CropEditor가 직접 다루므로 여기서는 비운다.
  *
- * 기울기가 있으면 cropRatio를 남긴다. applyTransforms는 기울기를 적용할 때 '투명 모서리가 생기지 않는
- * 최대 중심 크롭'을 먼저 남기므로, 화면도 그 크롭을 기준 사진으로 삼아야 저장 결과와 같은 영역을 보여주고
- * 프레임을 아무리 움직여도 사진 밖 여백이 섞이지 않는다. 기울기가 없으면 자르기 전 사진 전체를 보여줘야
- * 프레임 밖으로 이동해 다른 부분을 잘라낼 수 있다.
+ * cropRatio도 비운다. 기준 사진은 기울기가 있으면 '원본 비율(90° 회전 반영)의 기울기 최대 내접
+ * 직사각형', 없으면 사진 전체로 한 번만 만들고, 자르기 화면에서 비율(1:1, 4:3, 16:9, 원형 등)을
+ * 바꿔도 그 크기·가로세로가 변하지 않아야 한다. 비율을 기준 사진에 미리 구워 버리면 비율을 고를 때마다
+ * 사진 자체가 그 비율로 다시 잘려 크기와 가로세로가 함께 늘었다 줄었다 한다.
+ * (자르기 프레임 모양과 그 안에서 움직일 수 있는 영역만 CropEditor가 비율에 맞춰 바꾼다.)
  */
 internal fun cropBaseStateForCrop(state: EditState): EditState = state.copy(
-    cropRatio = if (kotlin.math.abs(state.tiltDegrees) > 0.01f) state.cropRatio else null,
+    cropRatio = null,
     cropCircle = false,
     cropX = 0f,
     cropY = 0f,
@@ -4444,7 +4445,8 @@ private fun PhotoEditorScreen(
     // 자르기 화면에 넘길 '기준 사진'. 저장(applyTransforms)과 똑같은 함수·순서로 회전·반전·기울기를
     // 미리 구워 두고, 자르기 프레임·이동·확대는 CropEditor가 그 위에서 직접 그린다.
     // 기울기를 0으로 지우고 만들면 기울기를 맞춘 사진이 [자르기]로 들어가는 순간 0°로 돌아간 것처럼
-    // 보이고, 저장되는 영역(기울기 회전 후의 최대 중심 크롭)과 화면 프레임도 서로 다른 곳을 가리킨다.
+    // 보이고, 저장되는 영역(기울기 회전 후 원본 비율의 최대 내접 사각형)과 화면 프레임도 서로 다른 곳을 가리킨다.
+    // 비율(cropRatio)은 기준 사진에 넣지 않는다. 비율을 바꿔도 기준 사진은 그대로이고 프레임만 바뀐다.
     val cropBaseState = cropBaseStateForCrop(state)
     val cropBitmap = if (cropMode) {
         // 기준 사진은 미리보기용 해상도로만 만든다. 자르기 화면 자체가 1600px로 줄여 그리므로
@@ -5227,8 +5229,8 @@ private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color
  * 지금 저장될 직사각형(editRect)을 화면에 고정해 두고 사진을 그 안에 맞춘다.
  * 기울기가 적용되면 사진이 돌아가도 editRect 안에 빈 여백이 생기지 않도록 최소 배율
  * ([tiltCoverScale])만큼 확대해 프레임을 가득 채우고, 잘릴 바깥 영역은 프레임 밖으로 뻗어 나간다.
- * 이 배율은 [applyTransforms]가 저장할 때 남기는 중심 크롭과 같은 기하이므로,
- * 화면의 프레임이 곧 저장 결과의 프레임이 된다.
+ * 이 배율은 [applyTransforms]가 저장할 때 남기는 영역(원본 비율의 기울기 내접 사각형 위에서 자른 프레임)과
+ * 같은 기하이므로, 화면의 프레임이 곧 저장 결과의 프레임이 된다.
  */
 @Composable
 private fun EditorPreview(
@@ -5329,22 +5331,27 @@ internal fun tiltCoverScale(aspect: Float, degrees: Float): Float {
 }
 
 /**
- * 기울기 도구 미리보기에서, 돌린 사진을 몇 배 확대해야 저장이 남기는 최대 중심 크롭이 프레임을 꼭 채는지.
+ * 기울기 도구 미리보기에서, 돌린 사진을 몇 배 확대해야 저장이 남기는 영역이 프레임을 꼭 채는지.
  *
+ * 저장은 먼저 원본 비율(회전 반영)의 기울기 최대 내접 사각형(기준 사진)을 남기고, 자르기 비율을 골랐으면
+ * 그 기준 사진 위에서 프레임만큼 한 번 더 자른다. 미리보기는 아직 기울기를 굽지 않은 비율 크롭 사진을
+ * 돌려서 보여주므로, 두 단계 크롭이 남기는 높이와 비율 크롭 높이의 비로 배율을 낸다.
  * 사진 비율([sourceAspect])이 프레임 비율([frameAspect])과 같으면 [tiltCoverScale]과 같은 값이다.
- * 다른 비율을 골랐을 때도 화면이 저장 결과와 같은 구도를 보여주도록, 사진 안의 그 비율 크롭과
- * [inscribedTiltCropHeight]로 구한 최대 중심 크롭의 비율로 배율을 낸다.
  */
 internal fun tiltPreviewCoverScale(sourceAspect: Float, frameAspect: Float, degrees: Float): Float {
     if (kotlin.math.abs(degrees) < 0.01f) return 1f
     val safeSource = if (sourceAspect.isFinite() && sourceAspect > 0f) sourceAspect else 1f
     val safeFrame = if (frameAspect.isFinite() && frameAspect > 0f) frameAspect else 1f
     if (kotlin.math.abs(safeSource - safeFrame) < 0.0005f) return tiltCoverScale(safeFrame, degrees)
-    // 사진 높이를 1로 둔 정규화 좌표. 저장이 먼저 남기는 비율 크롭의 높이가 ratioCropHeight다.
+    // 사진 높이를 1로 둔 정규화 좌표.
+    // 저장이 먼저 남기는 기준 사진(원본 비율의 기울기 내접 사각형)의 높이.
+    val baseHeight = tiltBaseHeightNormalized(safeSource, degrees)
+    // 그 기준 사진 위에서 자르기 프레임(비율 frameAspect)이 차지하는 높이.
+    val croppedHeight = minOf(baseHeight, baseHeight * safeSource.toDouble() / safeFrame.toDouble())
+    // 미리보기 사진 안에 들어 있는 비율 크롭의 높이.
     val ratioCropHeight = minOf(1.0, safeSource.toDouble() / safeFrame.toDouble())
-    val inscribedHeight = inscribedTiltCropHeight(safeFrame, degrees, safeSource.toDouble(), 1.0, ratioCropHeight)
-    if (inscribedHeight <= 0.0) return 1f
-    return (ratioCropHeight / inscribedHeight).toFloat().coerceAtLeast(1f)
+    if (croppedHeight <= 0.0) return 1f
+    return (ratioCropHeight / croppedHeight).toFloat().coerceAtLeast(1f)
 }
 
 private fun decodeBitmap(context: android.content.Context, uri: Uri, maxDimension: Int): Bitmap? {
@@ -5460,6 +5467,69 @@ internal fun inscribedTiltCropHeight(
         if (fits) low = candidateH else high = candidateH
     }
     return low
+}
+
+/** 원본 사진의 비율(90° 회전 반영). 자르기 기준 사진과 기울기 내접 사각형의 비율이다. */
+internal fun baseAspectOf(width: Int, height: Int, rotation: Int): Float {
+    if (width <= 0 || height <= 0) return 1f
+    val aspect = width.toFloat() / height.toFloat()
+    return if (rotation % 180 == 0) aspect else 1f / aspect
+}
+
+/** 자르기 비율 문자열("4:3")을 너비/높이 배율로. 알 수 없는 값이면 null. */
+private fun cropRatioOrNull(value: String?): Float? = when (value) {
+    null -> null
+    "1:1" -> 1f; "3:4" -> 3f / 4f; "4:3" -> 4f / 3f
+    "4:5" -> 4f / 5f; "5:4" -> 5f / 4f; "2:3" -> 2f / 3f
+    "3:2" -> 3f / 2f; "3:5" -> 3f / 5f; "5:3" -> 5f / 3f
+    "9:16" -> 9f / 16f; "16:9" -> 16f / 9f
+    else -> null
+}
+
+/**
+ * 기울기를 구운 사진(transformed) 위에서 자르기 기준 사진으로 남길 창.
+ *
+ * 원본 비율(90° 회전 반영)의 최대 내접 직사각형을 가운데에서 잡는다. 자르기 비율을 받지 않으므로
+ * 화면에서 비율을 바꿔도 기준 사진의 크기·가로세로가 변하지 않는다. 기울기가 없으면 사진 전체다.
+ */
+internal fun tiltedBaseWindow(
+    transformedWidth: Int,
+    transformedHeight: Int,
+    sourceWidth: Int,
+    sourceHeight: Int,
+    rotation: Int,
+    degrees: Float,
+    contentScale: Float = 1f
+): CropPixelWindow {
+    val w = transformedWidth.coerceAtLeast(1)
+    val h = transformedHeight.coerceAtLeast(1)
+    if (kotlin.math.abs(degrees) < 0.01f) return CropPixelWindow(0, 0, w, h)
+    val baseAspect = baseAspectOf(sourceWidth, sourceHeight, rotation)
+    // 자르기 확대(cropContentScale)는 매트릭스로 사진에 먼저 적용되므로 탐색도 확대된 사진
+    // 크기로 해야 한다. 그래야 화면(확대된 기준 사진)에서 고른 프레임과 저장 영역의 배율이 같다.
+    val zoom = if (contentScale > 1.0001f) contentScale else 1f
+    val contentWidth = if (rotation % 180 == 0) sourceWidth.toFloat() else sourceHeight.toFloat()
+    val contentHeight = if (rotation % 180 == 0) sourceHeight.toFloat() else sourceWidth.toFloat()
+    val inscribedHeight = inscribedTiltCropHeight(
+        aspect = baseAspect,
+        degrees = degrees,
+        contentWidth = contentWidth * zoom.toDouble(),
+        contentHeight = contentHeight * zoom.toDouble(),
+        maxHeight = minOf(h.toDouble(), w.toDouble() / baseAspect.toDouble())
+    )
+    val baseHeight = inscribedHeight.toInt().coerceIn(1, h)
+    val baseWidth = (baseHeight * baseAspect).toInt().coerceIn(1, w)
+    return CropPixelWindow((w - baseWidth) / 2, (h - baseHeight) / 2, baseWidth, baseHeight)
+}
+
+/**
+ * 사진 높이를 1로 둔 정규화 좌표에서, 기울기 [degrees]만큼 돌린 사진 안에 들어가는
+ * 원본 비율([sourceAspect]) 최대 내접 사각형의 높이. 자르기 기준 사진의 높이이기도 하다.
+ */
+internal fun tiltBaseHeightNormalized(sourceAspect: Float, degrees: Float): Double {
+    val safeSource = if (sourceAspect.isFinite() && sourceAspect > 0f) sourceAspect else 1f
+    if (kotlin.math.abs(degrees) < 0.01f) return 1.0
+    return inscribedTiltCropHeight(safeSource, degrees, safeSource.toDouble(), 1.0, 1.0)
 }
 
 private fun cropRegion(w: Int, h: Int, ratio: Float, state: EditState): android.graphics.Rect {
@@ -5742,56 +5812,35 @@ private fun applyTransforms(source: Bitmap, state: EditState): Bitmap {
         matrix.postScale(state.cropContentScale, state.cropContentScale)
     }
     val transformed = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
-    val ratio = state.cropRatio?.let { value ->
-        when (value) {
-            "1:1" -> 1f; "3:4" -> 3f / 4f; "4:3" -> 4f / 3f
-            "4:5" -> 4f / 5f; "5:4" -> 5f / 4f; "2:3" -> 2f / 3f
-            "3:2" -> 3f / 2f; "3:5" -> 3f / 5f; "5:3" -> 5f / 3f
-            "9:16" -> 9f / 16f; "16:9" -> 16f / 9f; else -> null
-        }
-    } ?: if (kotlin.math.abs(state.tiltDegrees) > 0.01f) {
-        if (state.rotation % 180 == 0) source.width.toFloat() / source.height.toFloat()
-        else source.height.toFloat() / source.width.toFloat()
-    } else null
-    if (ratio == null) return transformed
-    val sourceRatio = transformed.width.toFloat() / transformed.height.toFloat()
-    var cropWidth: Int
-    var cropHeight: Int
-    if (kotlin.math.abs(state.tiltDegrees) > 0.01f) {
-        // 기울어진 사진의 투명 모서리가 드러나지 않도록 회전된 사진 사각형 안에 들어가는
-        // 최대 중심 크롭 영역을 이진 탐색한다. 기존 비율은 유지한다.
-        // 자르기 확대(cropContentScale)는 매트릭스로 사진에 먼저 적용되므로 탐색도 확대된 사진
-        // 크기로 해야 한다. 그래야 화면(확대된 기준 사진)에서 고른 프레임과 저장 영역의 배율이 같다.
-        val zoom = if (state.cropContentScale > 1.0001f) state.cropContentScale else 1f
-        val contentWidth = if (state.rotation % 180 == 0) source.width.toFloat() else source.height.toFloat()
-        val contentHeight = if (state.rotation % 180 == 0) source.height.toFloat() else source.width.toFloat()
-        val inscribedHeight = inscribedTiltCropHeight(
-            aspect = ratio,
-            degrees = state.tiltDegrees,
-            contentWidth = contentWidth * zoom.toDouble(),
-            contentHeight = contentHeight * zoom.toDouble(),
-            maxHeight = minOf(transformed.height.toDouble(), transformed.width.toDouble() / ratio.toDouble())
-        )
-        cropHeight = inscribedHeight.toInt().coerceIn(1, transformed.height)
-        cropWidth = (cropHeight * ratio).toInt().coerceIn(1, transformed.width)
-    } else if (sourceRatio > ratio) {
-        cropHeight = transformed.height
-        cropWidth = (cropHeight * ratio).toInt().coerceAtLeast(1)
-    } else {
-        cropWidth = transformed.width
-        cropHeight = (cropWidth / ratio).toInt().coerceAtLeast(1)
-    }
-    val left = (transformed.width - cropWidth) / 2
-    val top = (transformed.height - cropHeight) / 2
-    val base = if (kotlin.math.abs(state.tiltDegrees) > 0.01f) Bitmap.createBitmap(transformed, left, top, cropWidth, cropHeight) else transformed
-    val cropSource = if (kotlin.math.abs(state.tiltDegrees) > 0.01f) base else transformed
+    // 1) 기울기 보정: 자르기 화면(CropEditor)이 기준 사진으로 쓰는 것과 같은 영역을 남긴다.
+    //    원본 비율(90° 회전 반영)의 최대 내접 직사각형이라 자르기 비율과 무관하게 고정된다.
+    //    비율을 기준 사진에 미리 구우면 비율을 고를 때마다 사진이 그 비율로 다시 잘려
+    //    크기와 가로세로가 함께 변한다(화면에서 비율을 바꿀 때 사진이 늘었다 줄었다 하던 버그).
+    val baseWindow = tiltedBaseWindow(
+        transformedWidth = transformed.width,
+        transformedHeight = transformed.height,
+        sourceWidth = source.width,
+        sourceHeight = source.height,
+        rotation = state.rotation,
+        degrees = state.tiltDegrees,
+        contentScale = state.cropContentScale
+    )
+    val base = if (
+        baseWindow.left == 0 && baseWindow.top == 0 &&
+        baseWindow.width == transformed.width && baseWindow.height == transformed.height
+    ) transformed else Bitmap.createBitmap(
+        transformed, baseWindow.left, baseWindow.top, baseWindow.width, baseWindow.height
+    )
+    // 2) 자르기: 기준 사진 위에서 CropEditor가 그리는 프레임과 같은 식(cropRegion)으로 한 번 더 자른다.
+    //    기준 사진의 비율과 다른 비율을 고르면 그 프레임만큼만 남고, 비율을 고르지 않았으면 기준 사진이 곧 결과다.
+    val ratio = state.cropRatio?.let { cropRatioOrNull(it) } ?: return base
     // Final export guard: cropRegion clamps every edge to the actual bitmap bounds.
-    val region = cropRegion(cropSource.width, cropSource.height, ratio, state)
-    val safeLeft = region.left.coerceIn(0, cropSource.width - 1)
-    val safeTop = region.top.coerceIn(0, cropSource.height - 1)
-    val safeWidth = region.width().coerceIn(1, cropSource.width - safeLeft)
-    val safeHeight = region.height().coerceIn(1, cropSource.height - safeTop)
-    val cropped = Bitmap.createBitmap(cropSource, safeLeft, safeTop, safeWidth, safeHeight)
+    val region = cropRegion(base.width, base.height, ratio, state)
+    val safeLeft = region.left.coerceIn(0, base.width - 1)
+    val safeTop = region.top.coerceIn(0, base.height - 1)
+    val safeWidth = region.width().coerceIn(1, base.width - safeLeft)
+    val safeHeight = region.height().coerceIn(1, base.height - safeTop)
+    val cropped = Bitmap.createBitmap(base, safeLeft, safeTop, safeWidth, safeHeight)
     // Bitmap.createBitmap() may return the original object when the matrix is identity.
     // Never recycle the editor's source bitmap: Compose may need it again on the next
     // recomposition (for example, when the user selects another crop ratio).

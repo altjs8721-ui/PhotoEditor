@@ -3048,6 +3048,8 @@ DB에 조용히 기록·동기화되도록 연결했다. 재편집 화면, ZIP �
    프레임 값(cropCircle/cropX/cropY/cropScale/cropContentScale)만 비운다.
    기울기가 있으면 cropRatio를 유지해 저장이 남기는 최대 중심 크롭을 기준 사진으로 쓰고,
    기울기가 없으면 사진 전체를 기준으로 삼아 프레임 밖으로 이동해 다른 부분을 고를 수 있게 한다.
+   (2026-12-05 수정: 비율을 바꿀 때 사진이 다시 잘리던 문제를 고쳐 cropRatio도 비운다.
+   아래 [2026-12-05 자르기 비율 변경 시 기준 사진 고정 수정] 참고.)
 2) cropBitmap은 이 상태로 applyTransforms를 그대로 호출한다. 저장과 같은 함수·같은 순서를 쓰므로
    자르기 화면에 기울기·회전·반전이 구워진 사진이 보이고, 화면 프레임과 저장 영역이 같아진다.
    기준 사진은 미리보기 해상도(긴 변 1600px, downscaleForPreview)로 만들어 비율을 바꿀 때마다
@@ -3085,3 +3087,51 @@ DB에 조용히 기록·동기화되도록 연결했다. 재편집 화면, ZIP �
   3) 자르기에서 핀치 확대·이동 후 저장 → 확대 배율이 화면과 같은지
   4) 비율을 16:9 → 1:1 → 원형으로 바꿔도 기울기가 유지되는지
   5) 자르기 → 기울기 → 자르기 왕복 후에도 프레임·이동이 초기화되지 않는지
+
+[2026-12-05 자르기 비율 변경 시 기준 사진 고정 수정]
+
+증상: [기울기]로 각도를 맞춘 뒤 [자르기] 화면에서 비율(1:1, 4:3, 16:9, 원형 등)을 바꾸면,
+자르기 프레임만 바뀌는 것이 아니라 기준 사진 자체의 크기와 가로세로가 함께 늘었다 줄었다 했다.
+사진이 프레임에 꽉 차서 위치를 옮기기도 어려웠다.
+
+원인:
+- cropBaseStateForCrop(state)가 기울기가 있으면 state.cropRatio를 남겨 두었다. 그래서 자르기 기준 사진
+  (cropBitmap)을 applyTransforms로 만들 때마다 그 비율의 '최대 중심 크롭'이 함께 구워져,
+  비율을 고를 때마다 사진이 그 비율로 다시 잘려 생성됐다.
+- 저장(applyTransforms)도 기울기와 비율을 한 번에 처리해, 고정된 기준 사진 위에서 프레임을 잡는
+  화면과 다른 기하로 잘라 냈다.
+
+수정:
+1) cropBaseStateForCrop에서 cropRatio = null로 고정했다. 기울기가 있든 없든 기준 사진은
+   '원본 비율(90° 회전 반영)의 기울기 최대 내접 직사각형' 하나로만 만들어진다.
+   이제 자르기 화면에서 어떤 비율을 골라도 기준 사진의 크기·가로세로는 그대로이고,
+   프레임 모양과 그 안에서 움직일 수 있는 영역만 바뀐다.
+2) applyTransforms의 변환 순서를 자르기 화면과 같게 두 단계로 나눴다.
+   (1) 기울기를 구운 사진에서 원본 비율의 최대 내접 직사각형(base)을 남긴다(tiltedBaseWindow).
+   (2) state.cropRatio가 있으면 그 base 위에서 cropRegion(base.width, base.height, ratio, state)로
+       최종 자르기를 한 번 더 한다. 비율이 없으면 base가 곧 결과다.
+   자르기 확대(cropContentScale)는 매트릭스로 사진에 먼저 적용되고 base 탐색·자르기 창이 모두
+   같은 배율 위에서 계산되므로, CropEditor의 표시 배율·이동과 같은 정규화 좌표를 쓴다.
+3) 기울기 도구 미리보기 배율(tiltPreviewCoverScale)을 새 저장 순서에 맞췄다. 저장이 남기는
+   'base 위의 비율 프레임 높이'와 비율 크롭 높이의 비로 계산하므로, 기울기 화면에서 [자르기]로
+   넘어갈 때 사진이 튀지 않는다. 사진 비율과 자르기 비율이 같으면 기존 tiltCoverScale과 같은 값이다.
+4) TiltCropConsistencyTest를 새 기준에 맞게 정비하고 회귀 테스트를 추가했다.
+   기울기 상태에서 4:3 → 1:1 → 16:9 → 3:4로 비율을 바꿔도 cropBaseStateForCrop과 기준 사진 창
+   (tiltedBaseWindow)이 완전히 같고 원본 비율을 유지하는지, 비율마다 CropEditor 화면 프레임과
+   저장 창이 같은 영역을 가리키는지 확인한다.
+
+검증 (2026-12-05, 이 작업 환경):
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL. 전체 134개 중 실패 0. TiltCropConsistencyTest 16개(새 회귀 테스트 4개 포함).
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL. 경고는 기존 ExifInterface·getLatLong deprecated 두 건뿐이다.
+
+알려진 한계:
+- 기울기 도구 미리보기(EditorPreview)는 자르기 이동(pan)이 들어 있는 상태에서 이동량이 저장보다
+  cover 배율만큼 크게 보인다(기존과 같은 이유: 기울기 드래그 중 비트맵 재생성을 막는 구조).
+  보이는 영역의 크기와 중심은 맞고, 자르기 화면(CropEditor)과 저장은 이동까지 일치한다.
+- 실기기(갤럭시) 확인 항목:
+  1) 기울기 10도 → [자르기]에서 비율을 4:3 → 1:1 → 16:9 → 원형으로 바꿔도 사진 크기가 그대로인지
+  2) 프레임만 바뀌고 그 상태로 사진을 계속 움직일 수 있는지(프레임 안에 여백이 보이지 않는지)
+  3) 그 상태로 저장 → 화면 프레임과 같은 구도로 저장되는지
+  4) 기울기 없이 자르기만 할 때도 비율 변경·이동·확대가 이전과 같이 동작하는지

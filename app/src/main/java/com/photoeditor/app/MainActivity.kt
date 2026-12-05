@@ -4863,8 +4863,6 @@ private fun PhotoEditorScreen(
     var showDeleteDialog by remember(photo.uri) { mutableStateOf(false) }
     // 하단 툴바에서 펼친 도구. null이면 기본 4버튼 툴바, "crop"이면 비율 선택, "tilt"면 기울기 슬라이더.
     var activeTool by remember(photo.uri) { mutableStateOf<String?>(null) }
-    // 자르기 툴바의 2단계: false면 가로/세로/원형 방향 선택, true면 비율 칩 목록.
-    var cropMenuStage by remember(photo.uri) { mutableStateOf(false) }
     var ratioOrientation by remember(photo.uri) { mutableStateOf("세로") }
     var ratioOrientationChosen by remember(photo.uri) { mutableStateOf(false) }
     // 비율 칩 목록의 스크롤 위치. 가로/세로 비율을 오가도 위치가 유지된다.
@@ -4908,7 +4906,6 @@ private fun PhotoEditorScreen(
         cropGestureStart = null
         tiltGestureStart = null
         activeTool = null
-        cropMenuStage = false
         iconTravel.snapTo(0f)
         detailAlpha.snapTo(0f)
         toolMotion.snapTo(0f)
@@ -4982,7 +4979,6 @@ private fun PhotoEditorScreen(
             hideOptions.join()
             returnIcon.join()
             activeTool = null
-            cropMenuStage = false
         }
     }
 
@@ -4991,10 +4987,17 @@ private fun PhotoEditorScreen(
             closeTool()
             return
         }
-        // 비율은 이미 원형으로 잡혀 있으면 원형 방향부터 보여 준다.
-        if (tool == "crop" && state.cropCircle) ratioOrientation = "원형"
+        // 이미 잡혀 있는 비율이 있으면 그 방향(가로/세로/원형)부터 보여 준다.
+        if (tool == "crop") {
+            val fixedRatio = state.cropRatio?.let { cropRatioOrNull(it) }
+            ratioOrientation = when {
+                state.cropCircle -> "원형"
+                fixedRatio != null && fixedRatio > 1.001f -> "가로"
+                fixedRatio != null && fixedRatio < 0.999f -> "세로"
+                else -> ratioOrientation
+            }
+        }
         activeTool = tool
-        if (tool == "crop") cropMenuStage = false
         scope.launch {
             iconTravel.snapTo(0f)
             detailAlpha.snapTo(0f)
@@ -5023,7 +5026,6 @@ private fun PhotoEditorScreen(
     fun chooseOrientation(orientation: String) {
         ratioOrientation = orientation
         ratioOrientationChosen = true
-        cropMenuStage = true
         // 방향을 고르면 그 방향의 기본 비율을 바로 적용한다(툴바는 비율 칩 목록으로 넘어간다).
         applyRatioState(
             when (orientation) {
@@ -5089,19 +5091,9 @@ private fun PhotoEditorScreen(
                     } else 0f
                     val pulse = if (toolMotion.value < 0.16f) 1f + 0.18f * kotlin.math.sin((toolMotion.value / 0.16f) * Math.PI).toFloat() else 1f
                     Box(
+                        // 아이콘을 다시 누르면 펼친 도구를 닫아 기본 4버튼 툴바로 돌아간다.
                         Modifier.offset { IntOffset(offset.toInt(), 0) }
-                            .width(48.dp).fillMaxHeight().clickable {
-                                when {
-                                    // 1단계: 비율 선택 화면에서는 도구를 닫지 않고 방향 선택 화면으로 돌아간다.
-                                    activeTool == "crop" && cropMenuStage -> scope.launch {
-                                        detailAlpha.animateTo(0f, tween(140))
-                                        cropMenuStage = false
-                                        detailAlpha.animateTo(1f, tween(180))
-                                    }
-                                    // 2단계(또는 기울기): 도구를 닫아 기본 4버튼 툴바로 돌아간다.
-                                    else -> closeTool()
-                                }
-                            },
+                            .width(48.dp).fillMaxHeight().clickable { closeTool() },
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -5123,29 +5115,32 @@ private fun PhotoEditorScreen(
                     ) {
                         when (activeTool) {
                             "crop" -> {
-                                if (!cropMenuStage) {
+                                // 방향(가로/세로/원형)과 비율 칩을 한 화면에 두 줄로 보여 준다.
+                                // 비율을 탭하면 툴바가 닫히고 기본 4버튼 툴바로 돌아간다.
+                                Column(
+                                    Modifier.fillMaxWidth().fillMaxHeight(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+                                ) {
                                     Row(
-                                        Modifier.weight(1f).fillMaxHeight(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         CropChip("가로", ratioOrientation == "가로", fontSize = 12.sp) { chooseOrientation("가로") }
                                         CropChip("세로", ratioOrientation == "세로", fontSize = 12.sp) { chooseOrientation("세로") }
                                         CropChip("원형", ratioOrientation == "원형", fontSize = 12.sp) { chooseOrientation("원형") }
                                     }
-                                } else {
-                                    if (ratioOrientation == "원형") {
-                                        CropChip("원형 1:1", true, fontSize = 12.sp) { chooseRatio(RATIO_CIRCLE_LABEL) }
-                                    } else {
-                                        // 비율이 바뀌어도 화면 폭을 넘지 않도록 좌우 스크롤 안에서 알약 칩으로 나열한다.
-                                        Row(
-                                            Modifier.weight(1f).fillMaxHeight().horizontalScroll(cropRatioScroll),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            ratioLabelsFor(ratioOrientation).forEach { ratio ->
-                                                CropChip(ratio, ratio == selectedRatioLabel, fontSize = 12.sp) { chooseRatio(ratioStateLabel(ratio)) }
-                                            }
+                                    // 비율이 바뀌어도 화면 폭을 넘지 않도록 좌우 스크롤 안에서 알약 칩으로 나열한다.
+                                    Row(
+                                        Modifier.fillMaxWidth().horizontalScroll(cropRatioScroll),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        ratioLabelsFor(ratioOrientation).forEach { ratio ->
+                                            CropChip(
+                                                if (ratioOrientation == "원형") "원형 1:1" else ratio,
+                                                ratio == selectedRatioLabel,
+                                                fontSize = 12.sp
+                                            ) { chooseRatio(ratioStateLabel(ratio)) }
                                         }
                                     }
                                 }

@@ -48,10 +48,11 @@ internal data class DragItemBounds(
 
 /**
  * 길게 누른 칸(anchor)과 현재 손가락이 있는 칸(current) 사이의 범위.
- * 드래그 방향이 어느 쪽이어도 시작·끝을 포함한다.
+ * 드래그 방향이 어느 쪽이어도 시작·끝을 포함하고, 순서는 손가락이 지나간 방향을 따른다.
+ * (위→아래는 anchor..current, 아래→위는 anchor downTo current)
  */
-internal fun dragRangeIndices(anchor: Int, current: Int): IntRange =
-    if (anchor <= current) anchor..current else current..anchor
+internal fun dragRangeIndices(anchor: Int, current: Int): IntProgression =
+    if (anchor <= current) anchor..current else anchor downTo current
 
 /**
  * 드래그 시작 전 선택 상태(baseSelected)에 드래그 범위를 목표 상태(select)로 적용한 결과를 만든다.
@@ -59,7 +60,8 @@ internal fun dragRangeIndices(anchor: Int, current: Int): IntRange =
  * - 범위 안: select가 true면 모두 선택, false면 모두 해제
  * - 범위 밖: 드래그 시작 전 상태 그대로 (방향을 되돌려 범위에서 빠진 칸은 원래대로 돌아온다)
  *
- * 결과의 순서는 항목 목록(화면) 순서를 따른다. 선택 번호 배지가 화면 위에서 아래로 붙는다.
+ * 결과의 순서는 선택 순서다. 드래그 전에 골라 둔 항목이 앞에 그대로 남고,
+ * 새로 지나간 항목이 드래그 방향 순서로 뒤에 붙는다. 선택 번호 배지가 그 순서대로 1, 2, 3...이 된다.
  */
 internal fun <T> applyDragRange(
     items: List<T>,
@@ -74,9 +76,9 @@ internal fun <T> applyDragRange(
         .distinct()
     if (rangeItems.isEmpty()) return baseSelected
     if (select) {
-        val selected = (baseSelected + rangeItems).toSet()
-        // 화면 순서대로 다시 늘어놓고, 목록에 없는(필터 등으로 빠진) 기존 선택은 뒤에 붙인다.
-        return items.filter { it in selected } + baseSelected.filter { it !in selected }
+        // 이미 선택돼 있던 항목은 번호를 그대로 두고, 새로 지나간 항목만 드래그 방향 순서로 뒤에 붙인다.
+        val already = baseSelected.toSet()
+        return baseSelected + rangeItems.filter { it !in already }
     }
     val removed = rangeItems.toSet()
     return baseSelected.filter { it !in removed }

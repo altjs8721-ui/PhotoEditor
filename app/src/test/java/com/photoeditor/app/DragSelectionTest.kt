@@ -19,9 +19,10 @@ class DragSelectionTest {
 
     @Test
     fun rangeIsInclusiveInBothDirections() {
-        assertEquals(2..5, dragRangeIndices(2, 5))
-        assertEquals(2..5, dragRangeIndices(5, 2))
-        assertEquals(3..3, dragRangeIndices(3, 3))
+        assertEquals(listOf(2, 3, 4, 5), dragRangeIndices(2, 5).toList())
+        // 아래에서 위로 끌면 시작점이 앞에 온다(오래된 순 → 최신 순).
+        assertEquals(listOf(5, 4, 3, 2), dragRangeIndices(5, 2).toList())
+        assertEquals(listOf(3), dragRangeIndices(3, 3).toList())
     }
 
     // --- 선택 모드 ---
@@ -43,11 +44,38 @@ class DragSelectionTest {
     }
 
     @Test
-    fun selectNumbersItemsInScreenOrder() {
-        // 아래에서 위로 끌어도(anchor=3 → current=1) 번호는 화면 순서(a,b,c,d)를 따른다.
+    fun selectNumbersItemsInDragDirectionFromTopToBottom() {
+        // 위에서 아래로 끌면 시작점(위)부터 1, 2, 3...
         assertEquals(
-            listOf("a", "b", "c", "d"),
-            applyDragRange(items, listOf("c", "a"), anchor = 3, current = 1, select = true)
+            listOf("b", "c", "d"),
+            applyDragRange(items, emptyList(), anchor = 1, current = 3, select = true)
+        )
+    }
+
+    @Test
+    fun selectNumbersItemsInDragDirectionFromBottomToTop() {
+        // 아래에서 위로 끌면 시작점(아래)부터 1, 2, 3...: d가 1번, c가 2번, b가 3번, a가 4번.
+        assertEquals(
+            listOf("d", "c", "b", "a"),
+            applyDragRange(items, emptyList(), anchor = 3, current = 0, select = true)
+        )
+    }
+
+    @Test
+    fun selectKeepsEarlierSelectedItemsAheadOfTheDraggedOnes() {
+        // 드래그 전에 고른 a는 1번 그대로, 새로 지나간 d, c, b가 그 뒤에 드래그 순서대로 붙는다.
+        assertEquals(
+            listOf("a", "d", "c", "b"),
+            applyDragRange(items, listOf("a"), anchor = 3, current = 1, select = true)
+        )
+    }
+
+    @Test
+    fun selectDoesNotRenumberAnAlreadySelectedItemInsideTheRange() {
+        // 범위 안에 이미 선택된 b가 있으면 b는 원래 번호(1번)를 지키고, 새로 지나간 d, c만 뒤에 붙는다.
+        assertEquals(
+            listOf("b", "d", "c"),
+            applyDragRange(items, listOf("b"), anchor = 3, current = 1, select = true)
         )
     }
 

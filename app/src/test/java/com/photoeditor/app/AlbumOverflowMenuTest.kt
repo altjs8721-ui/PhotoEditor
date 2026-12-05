@@ -75,11 +75,16 @@ class AlbumOverflowMenuTest {
     }
 
     @Test
-    fun resizeAndRenameNeedExactlyOneAlbum() {
+    fun resizeNeedsAtLeastOneAlbum() {
+        // 용량 조절은 고른 앨범마다 각각 복사하므로 여러 앨범을 골라도 켠다.
         assertFalse(isAlbumOverflowActionEnabled(AlbumOverflowAction.RESIZE, 0))
         assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.RESIZE, 1))
-        assertFalse(isAlbumOverflowActionEnabled(AlbumOverflowAction.RESIZE, 2))
+        assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.RESIZE, 2))
+        assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.RESIZE, 5))
+    }
 
+    @Test
+    fun renameNeedsExactlyOneAlbum() {
         assertFalse(isAlbumOverflowActionEnabled(AlbumOverflowAction.RENAME, 0))
         assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.RENAME, 1))
         assertFalse(isAlbumOverflowActionEnabled(AlbumOverflowAction.RENAME, 2))

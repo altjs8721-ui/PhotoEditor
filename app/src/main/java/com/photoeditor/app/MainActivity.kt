@@ -90,6 +90,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -136,11 +137,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.photoeditor.app.ui.theme.PhotoEditorTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -162,7 +166,7 @@ import androidx.exifinterface.media.ExifInterface
 
 // 앱 전체 팔레트는 AppColors.kt(Ink·Muted·Accent·CanvasColor·SurfaceWarm·LineWarm…)에 있다.
 
-private data class PhotoEntry(
+internal data class PhotoEntry(
     val uri: Uri,
     val name: String,
     val date: Long,
@@ -170,7 +174,9 @@ private data class PhotoEntry(
     val dateTaken: Long = 0L,
     // 벤토 그리드가 사진의 실제 비율로 칸 높이를 정할 때 쓴다. MediaStore WIDTH/HEIGHT(값이 없으면 0).
     val width: Int = 0,
-    val height: Int = 0
+    val height: Int = 0,
+    // 용량 조절 화면이 앨범 합계를 바로 보여 줄 수 있게 MediaStore SIZE를 들고 다닌다(모르면 0).
+    val sizeBytes: Long = 0L
 )
 
 internal data class GalleryDateFilter(
@@ -506,7 +512,8 @@ private suspend fun queryDevicePhotos(context: android.content.Context): List<Ph
                 MediaStore.Images.Media.DATE_TAKEN,
                 MediaStore.Images.Media.RELATIVE_PATH,
                 MediaStore.Images.Media.WIDTH,
-                MediaStore.Images.Media.HEIGHT
+                MediaStore.Images.Media.HEIGHT,
+                MediaStore.MediaColumns.SIZE
             )
         } else {
             arrayOf(
@@ -515,7 +522,8 @@ private suspend fun queryDevicePhotos(context: android.content.Context): List<Ph
                 MediaStore.Images.Media.DATE_ADDED,
                 MediaStore.Images.Media.DATE_TAKEN,
                 MediaStore.Images.Media.WIDTH,
-                MediaStore.Images.Media.HEIGHT
+                MediaStore.Images.Media.HEIGHT,
+                MediaStore.MediaColumns.SIZE
             )
         }
         val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
@@ -527,6 +535,7 @@ private suspend fun queryDevicePhotos(context: android.content.Context): List<Ph
             val pathColumn = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
             val widthColumn = cursor.getColumnIndex(MediaStore.Images.Media.WIDTH)
             val heightColumn = cursor.getColumnIndex(MediaStore.Images.Media.HEIGHT)
+            val sizeColumn = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idColumn)
                 val name = cursor.getString(nameColumn) ?: "사진"
@@ -535,11 +544,12 @@ private suspend fun queryDevicePhotos(context: android.content.Context): List<Ph
                 val date = dateTaken.takeIf { it > 0L } ?: addedDate
                 val width = if (widthColumn >= 0 && !cursor.isNull(widthColumn)) cursor.getInt(widthColumn) else 0
                 val height = if (heightColumn >= 0 && !cursor.isNull(heightColumn)) cursor.getInt(heightColumn) else 0
+                val sizeBytes = if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) cursor.getLong(sizeColumn) else 0L
                 val uri = ContentUris.withAppendedId(collection, id)
                 val relativePath = if (pathColumn >= 0 && !cursor.isNull(pathColumn)) cursor.getString(pathColumn).orEmpty() else ""
                 // 편집 앨범 목록에서도 사용해야 하므로 앱 전용 사진도 조회 결과에 포함한다.
                 // 일반 갤러리 화면에서만 별도로 제외한다.
-                result.add(PhotoEntry(uri, name, date, relativePath, dateTaken, width, height))
+                result.add(PhotoEntry(uri, name, date, relativePath, dateTaken, width, height, sizeBytes))
             }
         }
         result
@@ -606,7 +616,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private const val PHOTO_EDITOR_FOLDER = "Pictures/PhotoEditor"
-private const val PHOTO_EDITOR_UPLOAD_FOLDER = "Pictures/PhotoEditor/Upload"
+internal const val PHOTO_EDITOR_UPLOAD_FOLDER = "Pictures/PhotoEditor/Upload"
 
 // 앱이 만드는 편집본·업로드본 폴더는 갤러리와 폴더 선택 목록에서 항상 제외한다.
 private fun isPhotoEditorFolderPath(path: String): Boolean {
@@ -954,6 +964,17 @@ private fun PhotoEditorApp() {
     var showAlbumOverflowMenu by remember { mutableStateOf(false) }
     var backupInitialPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var backupStartsOnHistory by remember { mutableStateOf(false) }
+    // 용량 조절: `용량 조절` 앨범에서 길게 눌러 [용량 조절]을 누르면 뜨는 설정 팝업과 압축 진행 상태.
+    var showResizeDialog by remember { mutableStateOf(false) }
+    var resizeAlbumPaths by remember { mutableStateOf<List<String>>(emptyList()) }
+    var resizeBasis by remember { mutableStateOf(ResizeBasis.TOTAL) }
+    var resizePresetMb by remember { mutableStateOf<Int?>(TOTAL_TARGET_PRESETS_MB[1]) }
+    var resizeCustomMb by remember { mutableStateOf("") }
+    var resizePhotoCount by remember { mutableIntStateOf(0) }
+    var resizeTotalBytes by remember { mutableStateOf(0L) }
+    var resizeRunning by remember { mutableStateOf(false) }
+    // (처리한 장수, 전체 장수). 진행 팝업의 "압축 중... (3/12)"에 쓴다.
+    var resizeProgress by remember { mutableStateOf(0 to 0) }
     // 원본 정리: 확인 팝업에 필요한 값을 미리 계산해 둔다.
     var showCleanupOriginalsDialog by remember { mutableStateOf(false) }
     var cleanupLoading by remember { mutableStateOf(false) }
@@ -1380,6 +1401,144 @@ private fun PhotoEditorApp() {
                 " (${outcome.failed}장은 옮기지 못했습니다: ${outcome.error ?: "권한"})"
             } else ""
             infoMessage = "앨범 ${targetPaths.size}개를 '$targetName' 앨범으로 병합했습니다. 사진 ${outcome.moved}장 이동$failedNote"
+        }
+    }
+
+    // ---- 용량 조절 ----
+    /**
+     * 편집 앨범을 `용량 조절`(Pictures/PhotoEditor/Upload) 앨범으로 **복사**한다.
+     * 원본 편집본은 그대로 두고, 같은 이름의 폴더가 이미 있으면 `이름_2`처럼 새 폴더를 만든다.
+     * 복사가 끝나면 용량 조절 앨범 목록으로 넘겨, 이어서 길게 눌러 압축할 수 있게 한다.
+     */
+    fun copyAlbumsToResize(paths: List<String>) {
+        val albums = paths.mapNotNull { path ->
+            val albumPhotos = photos.filter { it.relativePath == path }.sortedByDescending { it.date }
+            if (albumPhotos.isEmpty()) null
+            else PhotoAlbum(albumFolderNameOf(path), path, albumPhotos)
+        }
+        if (albums.isEmpty()) {
+            infoMessage = "용량 조절로 복사할 사진이 없어요."
+            return
+        }
+        albumManagementMode = false
+        selectedAlbumPaths.clear()
+        scope.launch {
+            val taken = withContext(Dispatchers.IO) { queryUploadFolderNames(context).toMutableSet() }
+            var copied = 0
+            var failed = 0
+            var firstError: String? = null
+            for (album in albums) {
+                val folderName = uniqueAlbumCopyName(album.name, taken)
+                val targetPath = "$PHOTO_EDITOR_UPLOAD_FOLDER/$folderName/"
+                taken += folderName
+                val outcome = withContext(Dispatchers.IO) {
+                    copyPhotosToFolder(context, album.photos, targetPath)
+                }
+                copied += outcome.copied
+                failed += outcome.failed
+                if (firstError == null) firstError = outcome.error
+            }
+            refreshPhotos()
+            if (copied == 0) {
+                infoMessage = "용량 조절로 복사하지 못했어요: ${firstError ?: "권한"}"
+                return@launch
+            }
+            screen = "uploadAlbums"
+            infoMessage = "용량 조절로 복사했어요. (${copied}장" +
+                    (if (failed > 0) ", ${failed}장 실패" else "") + ")"
+        }
+    }
+
+    /** 용량 조절 설정 팝업을 연다. 지금 장수와 총 용량을 먼저 보여 준다. */
+    fun openResizeDialog(paths: List<String>) {
+        val entries = photos.filter { it.relativePath in paths }
+        if (entries.isEmpty()) {
+            infoMessage = "용량을 조절할 사진이 없어요."
+            return
+        }
+        resizeAlbumPaths = paths
+        resizeBasis = ResizeBasis.TOTAL
+        resizePresetMb = TOTAL_TARGET_PRESETS_MB[1]
+        resizeCustomMb = ""
+        resizePhotoCount = entries.size
+        resizeTotalBytes = entries.sumOf { it.sizeBytes }
+        showResizeDialog = true
+        // MediaStore SIZE를 못 읽은 사진이 있으면 한 번 더 확인해 합계를 채운다.
+        if (entries.any { it.sizeBytes <= 0L }) {
+            scope.launch {
+                val sizeMap = withContext(Dispatchers.IO) {
+                    queryPhotoSizesBytes(context, entries.map { it.uri })
+                }
+                if (resizeAlbumPaths == paths) {
+                    resizeTotalBytes = entries.sumOf { sizeMap[it.uri.toString()] ?: it.sizeBytes }
+                }
+            }
+        }
+    }
+
+    /**
+     * 확정한 목표로 사진을 압축해 제자리 교체한다.
+     * 전체 합계 기준은 앨범마다 합계를 맞추고(여러 앨범을 골랐을 때), 장당 기준은 사진마다 맞춘다.
+     */
+    fun startResize() {
+        val paths = resizeAlbumPaths
+        val entries = photos.filter { it.relativePath in paths }
+        if (entries.isEmpty()) {
+            showResizeDialog = false
+            infoMessage = "용량을 조절할 사진이 없어요."
+            return
+        }
+        val targetMb = resizePresetMb?.toDouble()
+            ?: resizeCustomMb.trim().replace(',', '.').toDoubleOrNull()
+            ?: 0.0
+        val targetBytes = megabytesToBytes(targetMb)
+        if (targetBytes <= 0L) {
+            infoMessage = "목표 용량을 MB 단위 숫자로 입력해 주세요."
+            return
+        }
+        val basis = resizeBasis
+        showResizeDialog = false
+        resizeRunning = true
+        resizeProgress = 0 to entries.size
+        scope.launch {
+            val sizes = withContext(Dispatchers.IO) {
+                queryPhotoSizesBytes(context, entries.map { it.uri })
+            }
+            var beforeSum = 0L
+            var afterSum = 0L
+            var replacedCount = 0
+            var failedCount = 0
+            var processed = 0
+            // 앨범별로 묶어, 전체 합계 기준은 앨범마다 목표 합계를 나눠 준다.
+            for ((_, groupEntries) in entries.groupBy { it.relativePath }) {
+                val ordered = groupEntries.sortedByDescending { it.date }
+                val beforeList = ordered.map { sizes[it.uri.toString()] ?: it.sizeBytes }
+                val targets = when (basis) {
+                    ResizeBasis.TOTAL -> allocateTotalTargets(beforeList, targetBytes).targets
+                    ResizeBasis.PER_PHOTO -> beforeList.map { targetBytes }
+                }
+                for ((index, photo) in ordered.withIndex()) {
+                    resizeProgress = (processed + 1) to entries.size
+                    val result = withContext(Dispatchers.IO) {
+                        compressPhotoInPlace(context, photo, targets[index], beforeList[index])
+                    }
+                    beforeSum += result.beforeBytes
+                    afterSum += result.afterBytes
+                    if (result.changed) replacedCount++
+                    if (result.error != null) failedCount++
+                    processed++
+                    resizeProgress = processed to entries.size
+                }
+            }
+            resizeRunning = false
+            albumManagementMode = false
+            selectedAlbumPaths.clear()
+            refreshPhotos()
+            val failedNote = if (failedCount > 0) " (${failedCount}장은 목표에 맞추지 못해 그대로 두었어요)" else ""
+            infoMessage = when {
+                replacedCount == 0 -> "이미 목표 용량 이하예요. (${formatBytes(beforeSum)})"
+                else -> "${formatBytes(beforeSum)} → ${formatBytes(afterSum)}로 압축했어요.$failedNote"
+            }
         }
     }
 
@@ -2205,9 +2364,14 @@ private fun PhotoEditorApp() {
                 }
                 AnimatedVisibility(visible = screen == "uploadAlbums" && albumManagementMode) {
                     // 편집 앨범(editAlbums)은 하단 선택 바를 두지 않는다. 관리 동작은 상단 ⋮ 더보기 메뉴로 옮겼고,
-                    // 업로드용 앨범(uploadAlbums)의 기존 선택 바는 그대로 둔다.
+                    // 용량 조절 앨범(uploadAlbums)의 선택 바는 [병합 | 용량 조절] 두 버튼을 둔다.
+                    // (이름 변경은 편집 앨범 전용이라 여기 두지 않는다. 용량 조절 앨범은 복사본이라 이름을 바꾸지 않는다.)
+                    val selectedUploadAlbums = uploadAlbums.filter { it.relativePath in selectedAlbumPaths }
                     SlimSelectionBar(
-                        badgeText = "${selectedAlbumPaths.size}개 선택됨",
+                        badgeText = if (selectedAlbumPaths.size == 1) {
+                            val album = selectedUploadAlbums.firstOrNull()
+                            "${selectedAlbumPaths.size}개 선택됨 · ${album?.photos?.size ?: 0}장 ${formatBytes(album?.photos?.sumOf { it.sizeBytes } ?: 0L)}"
+                        } else "${selectedAlbumPaths.size}개 선택됨",
                         modifier = Modifier.fillMaxWidth()
                             .navigationBarsPadding()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2217,25 +2381,6 @@ private fun PhotoEditorApp() {
                         onDestructive = { showDeleteAlbumDialog = true }
                     ) {
                         SlimBarButton(
-                            "pencil-line",
-                            "이름 변경",
-                            enabled = screen == "editAlbums" && selectedAlbumPaths.size == 1
-                        ) {
-                            val album = editAlbums.firstOrNull { it.relativePath == selectedAlbumPaths.firstOrNull() }
-                            if (album != null) {
-                                renameAlbumName = album.name
-                                renameAlbumNameField = TextFieldValue(album.name, selection = TextRange(album.name.length))
-                                renameAlbumLocationLabel = "위치 확인 중..."
-                                renameAlbumDateLabel = "날짜 확인 중..."
-                                showRenameAlbumDialog = true
-                                scope.launch {
-                                    renameAlbumLocationLabel = resolveAlbumLocation(album.photos)
-                                    renameAlbumDateLabel = resolveAlbumDateInfo(album.photos).second
-                                }
-                            }
-                        }
-                        Box(Modifier.width(1.dp).height(18.dp).background(LineWarm))
-                        SlimBarButton(
                             "merge",
                             "병합",
                             enabled = selectedAlbumPaths.size >= 2
@@ -2243,11 +2388,9 @@ private fun PhotoEditorApp() {
                         Box(Modifier.width(1.dp).height(18.dp).background(LineWarm))
                         SlimBarButton(
                             "scaling",
-                            "용량",
-                            enabled = screen == "editAlbums" && selectedAlbumPaths.size == 1
-                        ) {
-                            infoMessage = "앨범 단위 용량 조절은 다음 단계에서 연결할 예정입니다."
-                        }
+                            "용량 조절",
+                            enabled = selectedAlbumPaths.isNotEmpty()
+                        ) { openResizeDialog(selectedAlbumPaths.toList()) }
                     }
                 }
             }
@@ -2271,7 +2414,7 @@ private fun PhotoEditorApp() {
                             "visibleFolders" -> "표시할 폴더 선택"
                             "gallery" -> "갤러리 사진 보기"
                             "editAlbums" -> "편집한 사진"
-                            "uploadAlbums" -> "업로드용 사진"
+                            "uploadAlbums" -> "용량 조절"
                             "backup" -> "백업"
                             "albumPhotos" -> activeAlbum?.let { selectedAlbum ->
                                 (editAlbums + uploadAlbums).firstOrNull { it.relativePath == selectedAlbum.relativePath }?.name ?: selectedAlbum.name
@@ -2361,7 +2504,7 @@ private fun PhotoEditorApp() {
                                                     screen = "backup"
                                                 }
                                                 AlbumOverflowAction.RESIZE ->
-                                                    infoMessage = "용량 조절 기능은 추후 연결할 예정입니다."
+                                                    copyAlbumsToResize(selectedAlbumPaths.toList())
                                                 AlbumOverflowAction.RENAME -> openRenameAlbumDialog()
                                                 AlbumOverflowAction.MERGE -> openMergeAlbumsDialog()
                                                 AlbumOverflowAction.CLEANUP_ORIGINALS -> openOriginalCleanup()
@@ -2460,7 +2603,7 @@ private fun PhotoEditorApp() {
                     }
                     "home" -> {
                         // Main dashboard proportions: 갤러리 카드가 4열 × 4줄 정사각형 썸네일을
-                        // 잘리지 않게 담도록 높이의 약 63%를 쓰고, 편집/업로드 카드가 나머지를 나눠 쓴다.
+                        // 잘리지 않게 담도록 높이의 약 63%를 쓰고, 편집한 사진/용량 조절 카드가 나머지를 나눠 쓴다.
                         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(
                                 Modifier.weight(1.7f).fillMaxWidth()
@@ -2529,7 +2672,7 @@ private fun PhotoEditorApp() {
                                         .padding(12.dp)
                                 ) {
                                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text("업로드용 사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                        Text("용량 조절", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                         AlbumPreviewRow(uploadAlbums, Modifier.weight(1f).fillMaxWidth())
                                     }
                                 }
@@ -2672,7 +2815,7 @@ private fun PhotoEditorApp() {
                         if (albums.isEmpty()) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Text(
-                                    if (screen == "editAlbums") "편집한 사진 앨범이 아직 없어요." else "업로드용 사진 앨범이 아직 없어요.",
+                                    if (screen == "editAlbums") "편집한 사진 앨범이 아직 없어요." else "용량 조절 앨범이 아직 없어요.",
                                     color = Muted, fontSize = 14.sp
                                 )
                             }
@@ -3260,6 +3403,130 @@ private fun PhotoEditorApp() {
                     onClick = { showMergeAlbumsDialog = false }
                 ) { Text("취소") }
             }
+        )
+    }
+
+    if (showResizeDialog) {
+        val albumCount = resizeAlbumPaths.size
+        val presets = if (resizeBasis == ResizeBasis.TOTAL) TOTAL_TARGET_PRESETS_MB else PER_PHOTO_TARGET_PRESETS_MB
+        val targetMb = resizePresetMb?.toDouble()
+            ?: resizeCustomMb.trim().replace(',', '.').toDoubleOrNull()
+            ?: 0.0
+        val targetBytes = megabytesToBytes(targetMb)
+        val previewText = when {
+            targetBytes <= 0L -> "목표 용량을 입력해 주세요."
+            resizeBasis == ResizeBasis.PER_PHOTO -> "사진마다 ${formatBytes(targetBytes)} 이하"
+            albumCount > 1 -> "앨범마다 합계 ${formatBytes(targetBytes)} 이하"
+            else -> "합계 ${formatBytes(targetBytes)} 이하"
+        }
+        AlertDialog(
+            onDismissRequest = { showResizeDialog = false },
+            title = { Text("용량 조절") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // 기준 선택: 전체 합계 / 장당
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(50))
+                            .background(SurfaceWarm)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        listOf(ResizeBasis.TOTAL, ResizeBasis.PER_PHOTO).forEach { basis ->
+                            val selected = resizeBasis == basis
+                            Text(
+                                basis.label,
+                                color = if (selected) Color.White else Ink,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (selected) Accent else Color.Transparent)
+                                    .clickable {
+                                        if (resizeBasis != basis) {
+                                            resizeBasis = basis
+                                            resizePresetMb = if (basis == ResizeBasis.TOTAL) {
+                                                TOTAL_TARGET_PRESETS_MB[1]
+                                            } else PER_PHOTO_TARGET_PRESETS_MB[0]
+                                            resizeCustomMb = ""
+                                        }
+                                    }
+                                    .padding(vertical = 8.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        buildString {
+                            append("${resizePhotoCount}장 · ${formatBytes(resizeTotalBytes)}")
+                            if (albumCount > 1) append(" · 앨범 ${albumCount}개")
+                        },
+                        color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        if (resizeBasis == ResizeBasis.TOTAL) {
+                            if (albumCount > 1) "앨범마다 사진 전체 합계가 목표 이하가 되도록 나눠 압축해요."
+                            else "사진 전체 합계가 목표 이하가 되도록 나눠 압축해요."
+                        } else "사진 한 장마다 목표 이하가 되도록 압축해요.",
+                        color = Muted, fontSize = 12.sp
+                    )
+                    // 목표 용량: 프리셋 칩 + 직접 입력
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        presets.forEach { preset ->
+                            ResizePresetChip("${preset}MB", resizePresetMb == preset) {
+                                resizePresetMb = preset
+                                resizeCustomMb = ""
+                            }
+                        }
+                        ResizePresetChip("직접 입력", resizePresetMb == null) {
+                            resizePresetMb = null
+                        }
+                    }
+                    if (resizePresetMb == null) {
+                        androidx.compose.material3.OutlinedTextField(
+                            value = resizeCustomMb,
+                            onValueChange = { input ->
+                                resizeCustomMb = input.filter { it.isDigit() || it == '.' || it == ',' }
+                            },
+                            singleLine = true,
+                            label = { Text("목표 용량 (MB)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Text(
+                        "이 앨범의 사진 파일을 압축본으로 바꿔요. 편집한 사진 쪽 원본은 그대로 남아 있어요.",
+                        color = Muted, fontSize = 11.sp
+                    )
+                    Text("목표: $previewText", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = targetBytes > 0L, onClick = { startResize() }) { Text("압축") }
+            },
+            dismissButton = { TextButton(onClick = { showResizeDialog = false }) { Text("취소") } }
+        )
+    }
+
+    if (resizeRunning) {
+        // 압축하는 동안에는 닫을 수 없는 진행 팝업("압축 중... (3/12)")을 띄운다.
+        AlertDialog(
+            onDismissRequest = {},
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+            title = { Text("용량 조절") },
+            text = {
+                Text(
+                    "압축 중... (${resizeProgress.first}/${resizeProgress.second})",
+                    color = Ink, fontSize = 14.sp
+                )
+            },
+            confirmButton = {}
         )
     }
 
@@ -3993,6 +4260,27 @@ private fun SlimBarDestructiveButton(
  * 칩이 아주 많아도 팝업이 지나치게 커지지 않도록 높이를 제한하고 세로 스크롤한다.
  */
 @OptIn(ExperimentalLayoutApi::class)
+/** 용량 조절 팝업의 목표 용량 칩. */
+@Composable
+private fun ResizePresetChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Text(
+        label,
+        color = if (selected) Accent else Ink,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) AccentSoft else SurfaceMuted)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+    )
+}
+
 @Composable
 private fun MergeSuggestionChips(
     tokens: List<String>,
@@ -6943,7 +7231,7 @@ private suspend fun recordEditedPhotoHistory(
  * MakerNote is also excluded because it may contain offsets tied to the
  * original file layout.
  */
-private fun copyExifMetadata(
+internal fun copyExifMetadata(
     resolver: android.content.ContentResolver,
     sourceUri: Uri,
     destinationUri: Uri
@@ -7040,7 +7328,7 @@ private fun copyExifMetadata(
     }
 }
 
-private fun queryPhotoMetadata(context: android.content.Context, uri: Uri): Pair<String, Long> {
+internal fun queryPhotoMetadata(context: android.content.Context, uri: Uri): Pair<String, Long> {
     var name = "photo_${System.currentTimeMillis()}.jpg"
     var date = System.currentTimeMillis()
     runCatching {
@@ -7061,7 +7349,7 @@ private fun queryPhotoMetadata(context: android.content.Context, uri: Uri): Pair
     return name to date
 }
 
-private fun queryPhotoSizeBytes(context: android.content.Context, uri: Uri): Long = runCatching {
+internal fun queryPhotoSizeBytes(context: android.content.Context, uri: Uri): Long = runCatching {
     context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) {
             val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)

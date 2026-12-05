@@ -1505,43 +1505,47 @@ private fun PhotoEditorApp() {
         resizeRunning = true
         resizeProgress = 0 to entries.size
         scope.launch {
-            val sizes = withContext(Dispatchers.IO) {
-                queryPhotoSizesBytes(context, entries.map { it.uri })
-            }
             var beforeSum = 0L
             var afterSum = 0L
             var replacedCount = 0
             var failedCount = 0
             var processed = 0
-            // 앨범별로 묶어, 전체 합계 기준은 앨범마다 목표 합계를 나눠 준다.
-            for ((_, groupEntries) in entries.groupBy { it.relativePath }) {
-                val ordered = groupEntries.sortedByDescending { it.date }
-                val beforeList = ordered.map { sizes[it.uri.toString()] ?: it.sizeBytes }
-                val targets = when (basis) {
-                    ResizeBasis.TOTAL -> allocateTotalTargets(beforeList, targetBytes).targets
-                    ResizeBasis.PER_PHOTO -> beforeList.map { targetBytes }
+            try {
+                val sizes = withContext(Dispatchers.IO) {
+                    queryPhotoSizesBytes(context, entries.map { it.uri })
                 }
-                for ((index, photo) in ordered.withIndex()) {
-                    resizeProgress = (processed + 1) to entries.size
-                    val result = withContext(Dispatchers.IO) {
-                        compressPhotoInPlace(context, photo, targets[index], beforeList[index])
+                // 앨범별로 묶어, 전체 합계 기준은 앨범마다 목표 합계를 나눠 준다.
+                for ((_, groupEntries) in entries.groupBy { it.relativePath }) {
+                    val ordered = groupEntries.sortedByDescending { it.date }
+                    val beforeList = ordered.map { sizes[it.uri.toString()] ?: it.sizeBytes }
+                    val targets = when (basis) {
+                        ResizeBasis.TOTAL -> allocateTotalTargets(beforeList, targetBytes).targets
+                        ResizeBasis.PER_PHOTO -> beforeList.map { targetBytes }
                     }
-                    beforeSum += result.beforeBytes
-                    afterSum += result.afterBytes
-                    if (result.changed) replacedCount++
-                    if (result.error != null) failedCount++
-                    processed++
-                    resizeProgress = processed to entries.size
+                    for ((index, photo) in ordered.withIndex()) {
+                        resizeProgress = (processed + 1) to entries.size
+                        val result = withContext(Dispatchers.IO) {
+                            compressPhotoInPlace(context, photo, targets[index], beforeList[index])
+                        }
+                        beforeSum += result.beforeBytes
+                        afterSum += result.afterBytes
+                        if (result.changed) replacedCount++
+                        if (result.error != null) failedCount++
+                        processed++
+                        resizeProgress = processed to entries.size
+                    }
                 }
-            }
-            resizeRunning = false
-            albumManagementMode = false
-            selectedAlbumPaths.clear()
-            refreshPhotos()
-            val failedNote = if (failedCount > 0) " (${failedCount}장은 목표에 맞추지 못해 그대로 두었어요)" else ""
-            infoMessage = when {
-                replacedCount == 0 -> "이미 목표 용량 이하예요. (${formatBytes(beforeSum)})"
-                else -> "${formatBytes(beforeSum)} → ${formatBytes(afterSum)}로 압축했어요.$failedNote"
+                albumManagementMode = false
+                selectedAlbumPaths.clear()
+                refreshPhotos()
+                val failedNote = if (failedCount > 0) " (${failedCount}장은 목표에 맞추지 못해 그대로 두었어요)" else ""
+                infoMessage = when {
+                    replacedCount == 0 -> "이미 목표 용량 이하예요. (${formatBytes(beforeSum)})"
+                    else -> "${formatBytes(beforeSum)} → ${formatBytes(afterSum)}로 압축했어요.$failedNote"
+                }
+            } finally {
+                // 어떤 이유로 멈춰도 진행 팝업이 화면을 막고 남지 않게 한다.
+                resizeRunning = false
             }
         }
     }

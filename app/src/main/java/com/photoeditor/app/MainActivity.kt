@@ -18,6 +18,10 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import android.provider.OpenableColumns
+import com.photoeditor.app.data.EditHistoryStore
+import com.photoeditor.app.data.EditRecipeJson
+import com.photoeditor.app.data.EditedPhotoEntity
+import com.photoeditor.app.data.PhotoStatus
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ManagedActivityResultLauncher
@@ -1086,6 +1090,14 @@ private fun PhotoEditorApp() {
                             resolver.update(uri, values, null, null)
                         }
                     }
+                    // 파일 폴더가 새 이름으로 바뀐 뒤, 이력의 앨범 경로·백업 이력도 함께 맞춘다.
+                    // 이 갱신이 실패해도 앨범 이름 변경 자체는 성공으로 둔다.
+                    EditHistoryStore.renameAlbum(
+                        context = context,
+                        oldRelativePath = album.relativePath,
+                        newRelativePath = newPath,
+                        newAlbumName = targetName
+                    )
                 }
             }
             if (result.isSuccess) {
@@ -1234,9 +1246,17 @@ private fun PhotoEditorApp() {
                 return@launch
             }
             showMergeAlbumsDialog = false
-            // 재편집 이력 Room DB(EditHistory 등)가 추가되면, 이 지점에서 옮긴 사진의
-            // 원본 경로/URI를 목표 경로(targetPath)로 일괄 갱신해야 한다.
-            // 현재는 Room Entity/DAO가 없어 갱신할 이력 레코드가 존재하지 않는다.
+            // 병합으로 위치가 바뀐 편집본 이력의 경로와, 병합되어 없어진 앨범들의 ZIP 백업 이력을
+            // 새 앨범 기준으로 맞춘다. 실패해도 이미 끝난 사진 이동은 되돌리지 않는다.
+            withContext(Dispatchers.IO) {
+                EditHistoryStore.mergeAlbums(
+                    context = context,
+                    movedUris = moves.map { it.first.toString() },
+                    sourceAlbumPaths = targetPaths,
+                    newRelativePath = targetPath,
+                    newAlbumName = targetName
+                )
+            }
             // 병합으로 사라진 폴더는 휴지통 분류용 삭제 기록에서도 정리한다.
             persistDeletedAlbumPaths(deletedAlbumPaths - targetPaths.toSet() - setOf(targetPath))
             albumManagementMode = false
@@ -1266,6 +1286,19 @@ private fun PhotoEditorApp() {
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             val completedUris = moveToTrashBatches.getOrNull(moveToTrashBatchIndex).orEmpty().toSet()
+            // 시스템 휴지통으로 실제 이동된 뒤에만 상태를 TRASHED로 바꾼다.
+            // 편집본이 아닌 URI는 DB에 행이 없으므로 그냥 실제로 바뀌는 행이 없다(무해).
+            if (completedUris.isNotEmpty()) {
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        EditHistoryStore.updateStatus(
+                            context,
+                            completedUris.map { it.toString() },
+                            PhotoStatus.TRASHED
+                        )
+                    }
+                }
+            }
             val remaining = pendingAlbumTrashUris.mapValues { (_, uris) -> uris - completedUris }
             val completedPaths = remaining.filterValues { it.isEmpty() }.keys
             persistDeletedAlbumPaths(deletedAlbumPaths + completedPaths)
@@ -1395,6 +1428,18 @@ private fun PhotoEditorApp() {
             } else {
                 val restoredSnapshot = pendingRestorePhotos
                 val restoredCount = pendingRestoreCount
+                // 복원이 끝난 편집본은 다시 ACTIVE로 돌린다(휴지통에서 꺼낸 사진이 앨범에 보이므로).
+                if (restoredSnapshot.isNotEmpty()) {
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            EditHistoryStore.updateStatus(
+                                context,
+                                restoredSnapshot.map { it.entry.uri.toString() },
+                                PhotoStatus.ACTIVE
+                            )
+                        }
+                    }
+                }
                 pendingRestorePhotos = emptyList()
                 pendingRestoreCount = 0
                 restoreBatches = emptyList()
@@ -1440,6 +1485,8 @@ private fun PhotoEditorApp() {
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             val nextIndex = permanentDeleteBatchIndex + 1
+            // 마지막 묶음까지 끝났을 때 상태를 DELETED로 바꾸려고 대상 URI를 미리 잡아 둔다.
+            val permanentDeleteTargetUris = pendingPermanentDeleteUris.map { it.toString() }
             if (nextIndex < permanentDeleteBatches.size) {
                 permanentDeleteBatchIndex = nextIndex
                 runCatching {
@@ -1456,6 +1503,18 @@ private fun PhotoEditorApp() {
                 permanentDeleteBatchIndex = 0
                 pendingPermanentDeleteUris = emptyList()
                 selectedTrashUris.clear()
+                // 영구 삭제가 끝났으니 이력은 행을 지우지 않고 DELETED로 남긴다(추적용).
+                if (permanentDeleteTargetUris.isNotEmpty()) {
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            EditHistoryStore.updateStatus(
+                                context,
+                                permanentDeleteTargetUris,
+                                PhotoStatus.DELETED
+                            )
+                        }
+                    }
+                }
                 refreshTrash()
                 refreshPhotos()
             }
@@ -4555,7 +4614,12 @@ private fun PhotoEditorScreen(
                         if (source != null) {
                             saving = true
                             scope.launch {
-                                val result = withContext(Dispatchers.IO) { saveEditedCopy(context, photo, source, state, batchAlbumPath) }
+                                val result = withContext(Dispatchers.IO) {
+                                    val saved = saveEditedCopy(context, photo, source, state, batchAlbumPath)
+                                    // 저장이 끝난 뒤에만 이력을 남긴다. 이력 기록이 실패해도 저장 결과는 그대로 살린다.
+                                    saved.onSuccess { edit -> recordEditedPhotoHistory(context, photo, edit, state) }
+                                    saved
+                                }
                                 saving = false
                                 if (result.isSuccess) {
                                     android.widget.Toast.makeText(context, "저장됨", android.widget.Toast.LENGTH_SHORT).show()
@@ -5500,7 +5564,13 @@ private fun applyTransforms(source: Bitmap, state: EditState): Bitmap {
     return square
 }
 
-private data class SavedEdit(val uri: Uri, val relativePath: String)
+private data class SavedEdit(
+    val uri: Uri,
+    val relativePath: String,
+    val displayName: String = "",
+    val sizeBytes: Long = 0L,
+    val dateTaken: Long = 0L
+)
 
 private fun createNextEditAlbumPath(context: android.content.Context): String {
     val dateName = SimpleDateFormat("yyyy.MM.dd", Locale.getDefault()).format(Date())
@@ -5581,7 +5651,49 @@ private suspend fun saveEditedCopy(
         resolver.delete(output, null, null)
         throw e
     }
-    SavedEdit(output, destinationPath)
+    // 저장이 끝난 파일의 실제 이름·촬영시각·크기를 다시 읽어 이력에 남길 값을 채운다.
+    val (storedName, storedDate) = queryPhotoMetadata(context, output)
+    SavedEdit(
+        uri = output,
+        relativePath = destinationPath,
+        displayName = storedName,
+        sizeBytes = queryPhotoSizeBytes(context, output),
+        dateTaken = storedDate
+    )
+}
+
+/**
+ * 편집본 저장 직후 Room DB에 원본↔편집본 연결과 편집 설정을 조용히 남긴다.
+ *
+ * 이 함수 안에서 무슨 일이 생겨도 예외를 밖으로 던지지 않는다.
+ * DB 기록은 보조 작업이므로, 실패하더라도 방금 저장한 사진 파일과 화면 흐름은 그대로 둔다.
+ */
+private suspend fun recordEditedPhotoHistory(
+    context: android.content.Context,
+    photo: PhotoEntry,
+    saved: SavedEdit,
+    state: EditState
+) {
+    runCatching {
+        val now = System.currentTimeMillis()
+        EditHistoryStore.recordEditedPhoto(
+            context,
+            EditedPhotoEntity(
+                originalUri = photo.uri.toString(),
+                originalRelativePath = photo.relativePath,
+                originalDisplayName = photo.name,
+                originalDateTaken = if (photo.dateTaken > 0L) photo.dateTaken else photo.date,
+                originalSizeBytes = queryPhotoSizeBytes(context, photo.uri),
+                editedUri = saved.uri.toString(),
+                editedRelativePath = saved.relativePath,
+                editedDisplayName = saved.displayName,
+                editRecipeJson = EditRecipeJson.encode(state),
+                status = PhotoStatus.ACTIVE,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+    }.onFailure { android.util.Log.w("PhotoEditorDb", "편집 이력 기록을 건너뜁니다(저장은 완료).", it) }
 }
 
 
@@ -5711,6 +5823,15 @@ private fun queryPhotoMetadata(context: android.content.Context, uri: Uri): Pair
     }
     return name to date
 }
+
+private fun queryPhotoSizeBytes(context: android.content.Context, uri: Uri): Long = runCatching {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+            if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else 0L
+        } else 0L
+    } ?: 0L
+}.getOrDefault(0L)
 
 private fun mediaNameExists(context: android.content.Context, displayName: String): Boolean {
     val cursor = context.contentResolver.query(

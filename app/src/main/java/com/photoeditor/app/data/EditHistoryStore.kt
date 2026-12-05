@@ -1,0 +1,129 @@
+package com.photoeditor.app.data
+
+import android.content.Context
+import android.util.Log
+
+/**
+ * 앱 화면(MainActivity)이 Room DB에 편집 이력을 남길 때 쓰는 얇은 통로.
+ *
+ * 이 통로의 규칙:
+ * - 무슨 일이 있어도 예외를 밖으로 던지지 않는다. DB 기록은 보조 작업이라
+ *   사진 저장·이동·삭제 같은 실제 파일 작업을 절대 막지 않아야 한다.
+ * - 호출은 Dispatchers.IO에서 한다(각 함수는 suspend이고, 부르는 쪽이 IO로 넘긴다).
+ * - SQLite의 `IN (?, ?, ...)` 변수 개수 제한(999)을 넘지 않도록 URI 목록을 나눠 실행한다.
+ *
+ * 이번 1단계에서는 기록·상태 갱신·경로 갱신만 하고, 이 데이터를 읽어 화면에 보여 주지는 않는다.
+ */
+object EditHistoryStore {
+
+    private const val TAG = "PhotoEditorDb"
+
+    /** SQLite 변수 상한(999)보다 넉넉히 작게 잡는다. */
+    internal const val MAX_URIS_PER_STATEMENT = 800
+
+    private fun dao(context: Context): PhotoEditorDao =
+        PhotoEditorDatabase.getInstance(context).photoEditorDao()
+
+    /** [MAX_URIS_PER_STATEMENT] 개씩 잘라 준다. 빈 목록이면 아무것도 돌려주지 않는다. */
+    internal fun <T> chunkedBatches(items: Collection<T>): List<List<T>> =
+        if (items.isEmpty()) emptyList() else items.chunked(MAX_URIS_PER_STATEMENT)
+
+    /** 편집본 한 건 기록. 같은 `editedUri`가 이미 있으면 대체된다. */
+    suspend fun recordEditedPhoto(context: Context, entity: EditedPhotoEntity): Boolean =
+        runCatching { dao(context).insertEditedPhoto(entity) }
+            .onFailure { Log.w(TAG, "편집 이력 기록에 실패했습니다(사진 저장은 정상).", it) }
+            .isSuccess
+
+    /** 휴지통 이동·복원·영구 삭제 때 편집본 상태를 바꾼다. 바뀐 행 수를 돌려준다. */
+    suspend fun updateStatus(
+        context: Context,
+        editedUris: Collection<String>,
+        status: String,
+        updatedAt: Long = System.currentTimeMillis()
+    ): Int {
+        val uris = editedUris.filter { it.isNotBlank() }.distinct()
+        var updated = 0
+        for (batch in chunkedBatches(uris)) {
+            val changed = runCatching {
+                dao(context).updateStatusByEditedUris(batch, status, updatedAt)
+            }
+                .onFailure { Log.w(TAG, "편집 이력 상태($status) 갱신에 실패했습니다(파일 작업은 정상).", it) }
+                .getOrDefault(0)
+            updated += changed
+        }
+        return updated
+    }
+
+    /** 편집본 기록 행을 지운다. */
+    suspend fun deleteRecords(context: Context, editedUris: Collection<String>): Int {
+        val uris = editedUris.filter { it.isNotBlank() }.distinct()
+        var deleted = 0
+        for (batch in chunkedBatches(uris)) {
+            val changed = runCatching { dao(context).deleteByEditedUris(batch) }
+                .onFailure { Log.w(TAG, "편집 이력 삭제에 실패했습니다.", it) }
+                .getOrDefault(0)
+            deleted += changed
+        }
+        return deleted
+    }
+
+    /**
+     * 앨범 이름을 바꾼 뒤: 그 폴더에 있던 편집본 경로와 ZIP 백업 이력의 앨범 경로·이름을 함께 바꾼다.
+     */
+    suspend fun renameAlbum(
+        context: Context,
+        oldRelativePath: String,
+        newRelativePath: String,
+        newAlbumName: String,
+        updatedAt: Long = System.currentTimeMillis()
+    ): Boolean = runCatching {
+        val dao = dao(context)
+        dao.updateEditedPhotoPath(oldRelativePath, newRelativePath, updatedAt)
+        dao.updateBackupAlbumPath(oldRelativePath, newRelativePath, newAlbumName)
+        true
+    }.onFailure {
+        Log.w(TAG, "앨범 이름 변경에 따른 이력 경로 갱신에 실패했습니다(이름 변경 자체는 정상).", it)
+    }.getOrDefault(false)
+
+    /**
+     * 앨범을 병합한 뒤: 실제로 옮겨진 편집본들의 경로와, 병합된 앨범들의 ZIP 백업 이력을 새 앨범으로 맞춘다.
+     *
+     * @param movedUris 병합으로 새 앨범에 들어간 사진들의 MediaStore URI (편집본 URI와 같은 문자열 비교)
+     * @param sourceAlbumPaths 병합되어 없어진 앨범 폴더들
+     */
+    suspend fun mergeAlbums(
+        context: Context,
+        movedUris: Collection<String>,
+        sourceAlbumPaths: Collection<String>,
+        newRelativePath: String,
+        newAlbumName: String,
+        updatedAt: Long = System.currentTimeMillis()
+    ): Boolean = runCatching {
+        val dao = dao(context)
+        val uris = movedUris.filter { it.isNotBlank() }.distinct()
+        for (batch in chunkedBatches(uris)) {
+            dao.updateEditedPhotoPathByUris(batch, newRelativePath, updatedAt)
+        }
+        sourceAlbumPaths
+            .filter { it.isNotBlank() && it != newRelativePath }
+            .distinct()
+            .forEach { oldPath ->
+                dao.updateBackupAlbumPath(oldPath, newRelativePath, newAlbumName)
+            }
+        true
+    }.onFailure {
+        Log.w(TAG, "앨범 병합에 따른 이력 경로 갱신에 실패했습니다(병합 자체는 정상).", it)
+    }.getOrDefault(false)
+
+    /** ZIP 백업 이력 한 건. 백업 기능은 다음 단계에서 붙인다. */
+    suspend fun recordBackup(context: Context, entity: BackupHistoryEntity): Boolean =
+        runCatching { dao(context).insertBackupHistory(entity) }
+            .onFailure { Log.w(TAG, "백업 이력 기록에 실패했습니다.", it) }
+            .isSuccess
+
+    /** 앨범의 가장 최근 ZIP 백업 이력(없으면 null). */
+    suspend fun latestBackupForAlbum(context: Context, albumRelativePath: String): BackupHistoryEntity? =
+        runCatching { dao(context).getLatestBackupForAlbum(albumRelativePath) }
+            .onFailure { Log.w(TAG, "백업 이력을 읽지 못했습니다.", it) }
+            .getOrNull()
+}

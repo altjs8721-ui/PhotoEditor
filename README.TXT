@@ -2833,3 +2833,82 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
   3) 사진 크게 보기에서 왼쪽 위 닫기 버튼과 좌우 화살표가 없고,
      스와이프로 넘어가며 시스템 뒤로가기로 닫히는지
   4) 달력의 월 이동 화살표와 복원 배지 화살표는 그대로인지
+
+============================================================
+[2026-12-05 1단계 Room DB 기본 뼈대 구축]
+============================================================
+
+1) 무엇을 했나
+
+편집 이력을 남길 Room DB의 뼈대를 세우고, 기존 화면 흐름을 건드리지 않은 채
+편집 저장·앨범 이름 변경·앨범 병합·휴지통 이동·복원·영구 삭제가 일어날 때마다
+DB에 조용히 기록·동기화되도록 연결했다. 재편집 화면, ZIP 백업 화면, 원본 정리
+화면은 이번 단계에서 만들지 않았다(다음 단계).
+
+2) DB 구성 (app/src/main/java/com/photoeditor/app/data/)
+
+- EditedPhotoEntity (표 이름 edited_photos) — 원본 ↔ 편집본 + 편집 설정 매핑
+  · id (자동 증가 PK), originalUri, originalRelativePath, originalDisplayName,
+    originalDateTaken, originalSizeBytes
+    (URI가 기기 재색인으로 바뀌어도 원본을 다시 찾기 위한 보조 키 두 개)
+  · editedUri (unique 인덱스), editedRelativePath, editedDisplayName
+  · editRecipeJson (EditState 직렬화 JSON)
+  · status (ACTIVE / TRASHED / DELETED), createdAt, updatedAt
+  · 인덱스: editedUri(unique), originalUri, editedRelativePath, status
+- BackupHistoryEntity (표 이름 backup_history) — 앨범별 ZIP 백업 이력 스키마 선반영
+  · id, albumRelativePath, albumName, zipFileName, photoCount, totalSizeBytes,
+    contentSignature(사진 목록·수정시각 기반 서명), backedUpAt
+- PhotoEditorDao — insertEditedPhoto, findByEditedUri, findActiveByOriginalUri,
+  getAllActiveEditedPhotos, updateEditedPhotoPath(앨범 이름 변경 시 폴더 단위 갱신),
+  updateEditedPhotoPathByUri(단건), updateEditedPhotoPathByUris(병합 시 옮겨진 URI만),
+  updateStatusByEditedUris, deleteByEditedUris, insertBackupHistory,
+  getLatestBackupForAlbum, updateBackupAlbumPath, getAllBackupHistory
+- PhotoEditorDatabase — 싱글톤 getInstance(context), version = 1.
+  아직 배포 전이고 사진 파일은 MediaStore에 있어 이 DB와 무관하므로
+  fallbackToDestructiveMigration(dropAllTables = true)로 두었다.
+- EditRecipeJson — EditState ↔ JSON 변환. Android org.json에 기대지 않은
+  순수 Kotlin 인코더/파서라 JVM 단위 테스트에서 그대로 검증한다.
+  키: rotation, flipX, flipY, tiltDegrees, cropRatio, cropCircle,
+  cropX, cropY, cropScale, cropContentScale. 깨진 JSON은 null을 돌려준다.
+- EditHistoryStore — 화면과 DAO 사이의 얇은 통로.
+  · 예외를 밖으로 던지지 않는다(DB 실패가 파일 저장·이동을 막지 않게).
+  · SQLite IN 변수 상한(999)을 넘지 않게 URI 목록을 800개씩 나눠 실행한다.
+
+3) 앱 동작 연결 (MainActivity.kt)
+
+- 편집 저장(saveEditedCopy 성공 직후): SavedEdit에 편집본 displayName·sizeBytes·
+  dateTaken을 함께 담고, 같은 IO 블록 안에서 recordEditedPhotoHistory()로
+  EditedPhotoEntity를 insert한다. 같은 editedUri는 REPLACE라 중복 행이 없다.
+- 앨범 이름 변경(renameAlbum): MediaStore RELATIVE_PATH 갱신이 끝난 뒤
+  해당 폴더의 editedRelativePath와 backup_history의 albumRelativePath/albumName을
+  새 경로·이름으로 함께 바꾼다.
+- 앨범 병합(mergeAlbums): 실제로 옮겨진 사진 URI만 골라 editedRelativePath를
+  새 병합 앨범 경로로 바꾸고, 병합되어 없어진 앨범들의 백업 이력도 새 앨범으로 옮긴다.
+  (어제 4176ccd에서 남겨 둔 "Room DB가 생기면 이 지점에서 갱신" 주석 자리를 그대로 채웠다.)
+- 휴지통 이동: 시스템 확인창이 RESULT_OK로 돌아온 배치의 URI만 status = TRASHED.
+  편집본이 아닌 URI는 행이 없어 아무 일도 일어나지 않는다.
+- 휴지통 복원: 복원이 끝난 편집본을 ACTIVE로 되돌린다.
+- 영구 삭제: 행을 지우지 않고 status = DELETED로 남긴다(이력 추적용).
+- 모든 DB 호출은 Dispatchers.IO에서 하고 runCatching으로 감쌌다. 로그 태그는
+  PhotoEditorDb.
+
+4) 검증 (2026-12-05, 이 작업 환경)
+
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL. 전체 99개 중 실패 0. 새로 추가한 EditRecipeJsonTest 14개 포함.
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL. KSP가 Room 구현(PhotoEditorDatabase_Impl)을 정상 생성했다.
+  경고는 기존 ExifInterface·getLatLong deprecated 두 건뿐이다.
+- Room DAO 자체(In-Memory DB)는 안드로이드 런타임이 필요해 계측 테스트 영역이라,
+  이번 단위 테스트에서는 JSON/매핑/상태값/URI 분할 로직을 고정했다.
+- 실기기(갤럭시) 확인은 아직 하지 않았다. 다음 단계 전에 확인할 점:
+  1) 편집 저장 후 앱을 껐다 켜도 문제 없이 동작하는지(DB 생성·재사용)
+  2) 앨범 이름 변경·병합 뒤 휴지통 분류와 앨범 목록이 이전과 같은지
+  3) 휴지통 이동·복원·영구 삭제가 DB 오류와 무관하게 그대로 동작하는지
+
+5) 다음 단계로 넘긴 것
+
+- 재편집 화면(편집 이력에서 원본+설정 불러오기), ZIP 백업 실행과 contentSignature
+  계산, 원본 정리 UI. 이번 단계는 스키마와 자동 기록까지만 담당한다.
+- backup_history는 아직 쓰는 곳이 없다(DAO만 준비). 백업 기능을 붙일 때
+  EditHistoryStore.recordBackup / latestBackupForAlbum을 쓰면 된다.

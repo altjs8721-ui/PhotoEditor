@@ -190,6 +190,19 @@ class LucideIconsTest {
     }
 
     @Test
+    fun checkCheckKeepsTheOfficialLucideForm() {
+        // 갤러리 전체선택 아이콘: 공식 Lucide check-check (큰 체크 + 짧은 체크) 2개 path
+        assertEquals(
+            listOf(
+                "M18 6 7 17l-5-5",
+                "m22 10-7.5 7.5L13 16"
+            ),
+            LUCIDE_SVG_PATHS.getValue("check-check")
+        )
+        assertEquals(2, LucideIcons.get("check-check")!!.root.size)
+    }
+
+    @Test
     fun circleAndRectIconsKeepTheirSubPaths() {
         assertEquals(3, LUCIDE_SVG_PATHS.getValue("map-pinned").size)
         assertEquals(2, LUCIDE_SVG_PATHS.getValue("settings").size)

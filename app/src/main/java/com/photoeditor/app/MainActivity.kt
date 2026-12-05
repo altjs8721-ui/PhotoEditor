@@ -157,6 +157,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import androidx.exifinterface.media.ExifInterface
 
 // 앱 전체 팔레트는 AppColors.kt(Ink·Muted·Accent·CanvasColor·SurfaceWarm·LineWarm…)에 있다.
@@ -172,7 +173,7 @@ private data class PhotoEntry(
     val height: Int = 0
 )
 
-private data class GalleryDateFilter(
+internal data class GalleryDateFilter(
     val startDate: LocalDate? = null,
     val endDate: LocalDate? = null,
     val months: Set<YearMonth> = emptySet(),
@@ -2540,33 +2541,6 @@ private fun PhotoEditorApp() {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(color = Accent)
                             }
-                        } else if (visibleGalleryPhotos.isEmpty()) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text(
-                                        if (!hasGalleryAccess) "갤러리 사진 접근 권한이 필요해요"
-                                        else if (visibleFolders.isEmpty()) "표시할 폴더가 없어요"
-                                        else "표시할 사진이 없어요",
-                                        color = Ink, fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        if (!hasGalleryAccess) "모든 사진을 표시하려면 사진 접근을 허용해 주세요."
-                                        else if (visibleFolders.isEmpty()) "표시할 폴더를 먼저 선택해 주세요."
-                                        else if (galleryDateFilter != null) "선택한 날짜 범위에 해당하는 사진이 없어요."
-                                        else "선택한 폴더에 사진이 있는지 확인해 주세요.",
-                                        color = Muted, fontSize = 13.sp
-                                    )
-                                    if (galleryDateFilter != null) {
-                                        TextButton(onClick = { galleryDateFilter = null }) { Text("필터 해제") }
-                                    }
-                                    if (hasGalleryAccess && visibleFolders.isEmpty()) {
-                                        TextButton(onClick = { screen = "visibleFolders" }) { Text("표시할 폴더 선택") }
-                                    }
-                                    if (!hasGalleryAccess) {
-                                        Button(onClick = { permissionLauncher.launch(galleryReadPermissions()) }) { Text("갤러리 접근 허용") }
-                                    }
-                                }
-                            }
                         } else {
                             // 에디토리얼 헤더 + 비대칭 벤토 그리드.
                             // 폭을 먼저 재서 4열 벤토 배치(plan)를 만들고, 그 배치의 실제 칸 사각형으로
@@ -2582,9 +2556,30 @@ private fun PhotoEditorApp() {
                                     )
                                 }
                                 Column(Modifier.fillMaxSize()) {
+                                    // 사진이 0장이어도 "갤러리" 헤더와 날짜 조회·필터 해제 아이콘은 위에 그대로 둔다.
+                                    val filterClearIcon: (@Composable RowScope.() -> Unit)? = if (galleryDateFilter != null) {
+                                        {
+                                            // 조회기간 텍스트 바로 옆. 탭하면 날짜 필터를 푼다.
+                                            Box(
+                                                Modifier.size(36.dp).clip(CircleShape)
+                                                    .clickable { galleryDateFilter = null }
+                                                    .semantics { contentDescription = "필터 해제" },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                LucideIcon("calendar-x", Modifier.size(18.dp), color = Muted)
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    }
                                     EditorialHeader(
                                         title = "갤러리",
-                                        subtitle = editorialDateLabel(visibleGalleryPhotos)
+                                        subtitle = when {
+                                            galleryDateFilter != null -> galleryFilterSubtitle(galleryDateFilter!!)
+                                            visibleGalleryPhotos.isEmpty() -> ""
+                                            else -> editorialDateLabel(visibleGalleryPhotos)
+                                        },
+                                        subtitleIcon = filterClearIcon
                                     ) {
                                         Box(
                                             Modifier.size(44.dp).clip(CircleShape)
@@ -2594,57 +2589,72 @@ private fun PhotoEditorApp() {
                                         ) {
                                             LucideIcon("calendar-days", Modifier.size(23.dp), color = Ink)
                                         }
-                                        if (galleryDateFilter != null) {
-                                            TextButton(onClick = { galleryDateFilter = null }) {
-                                                Text(
-                                                    "해제",
-                                                    color = Muted,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Normal
-                                                )
+                                    }
+                                    if (visibleGalleryPhotos.isEmpty()) {
+                                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                when {
+                                                    !hasGalleryAccess -> {
+                                                        Text("갤러리 사진 접근 권한이 필요해요", color = Ink, fontWeight = FontWeight.SemiBold)
+                                                        Text("모든 사진을 표시하려면 사진 접근을 허용해 주세요.", color = Muted, fontSize = 13.sp)
+                                                        Button(onClick = { permissionLauncher.launch(galleryReadPermissions()) }) { Text("갤러리 접근 허용") }
+                                                    }
+                                                    visibleFolders.isEmpty() -> {
+                                                        Text("표시할 폴더가 없어요", color = Ink, fontWeight = FontWeight.SemiBold)
+                                                        Text("표시할 폴더를 먼저 선택해 주세요.", color = Muted, fontSize = 13.sp)
+                                                        TextButton(onClick = { screen = "visibleFolders" }) { Text("표시할 폴더 선택") }
+                                                    }
+                                                    // 날짜 필터 때문에 0장이면 제목·필터 해제 버튼 없이 안내 문구만 중앙에 둔다.
+                                                    galleryDateFilter != null -> Text("선택한 날짜 범위에 해당하는 사진이 없어요", color = Muted, fontSize = 13.sp)
+                                                    else -> {
+                                                        Text("표시할 사진이 없어요", color = Ink, fontWeight = FontWeight.SemiBold)
+                                                        Text("선택한 폴더에 사진이 있는지 확인해 주세요.", color = Muted, fontSize = 13.sp)
+                                                    }
+                                                }
                                             }
                                         }
-                                    }
-                                    // 길게 누른 뒤 드래그하면 지나간 사진이 선택/해제되고,
-                                    // 손가락이 위·아래 가장자리에 머물면 그리드가 스스로 스크롤된다.
-                                    val galleryDrag = remember { DragRangeGesture<Uri>() }
-                                    galleryDrag.items = { latestGalleryPhotos.value.map { it.uri } }
-                                    galleryDrag.selected = { selected.toList() }
-                                    galleryDrag.apply = { next ->
-                                        selected.clear()
-                                        selected.addAll(next)
-                                    }
-                                    // 날짜 라벨 줄이 사이에 껴 있어도 배치의 밴드만 골라 실제 칸 경계로 히트 테스트한다.
-                                    galleryDrag.indexAt = { position ->
-                                        dragIndexAt(
-                                            galleryBentoItemBounds(
-                                                galleryPlan,
-                                                galleryListState.visibleBentoBands(),
-                                                density.density
-                                            ),
-                                            position
+                                    } else {
+                                        // 길게 누른 뒤 드래그하면 지나간 사진이 선택/해제되고,
+                                        // 손가락이 위·아래 가장자리에 머물면 그리드가 스스로 스크롤된다.
+                                        val galleryDrag = remember { DragRangeGesture<Uri>() }
+                                        galleryDrag.items = { latestGalleryPhotos.value.map { it.uri } }
+                                        galleryDrag.selected = { selected.toList() }
+                                        galleryDrag.apply = { next ->
+                                            selected.clear()
+                                            selected.addAll(next)
+                                        }
+                                        // 날짜 라벨 줄이 사이에 껴 있어도 배치의 밴드만 골라 실제 칸 경계로 히트 테스트한다.
+                                        galleryDrag.indexAt = { position ->
+                                            dragIndexAt(
+                                                galleryBentoItemBounds(
+                                                    galleryPlan,
+                                                    galleryListState.visibleBentoBands(),
+                                                    density.density
+                                                ),
+                                                position
+                                            )
+                                        }
+                                        DragRangeAutoScroll(
+                                            gesture = galleryDrag,
+                                            edgePx = with(density) { DRAG_AUTO_SCROLL_EDGE_DP.dp.toPx() },
+                                            maxStepPx = with(density) { DRAG_AUTO_SCROLL_MAX_STEP_DP.dp.toPx() },
+                                            bottomInsetPx = { 0f },
+                                            scrollBy = { dy -> galleryListState.scrollBy(dy) }
+                                        )
+                                        GalleryBentoGrid(
+                                            photos = visibleGalleryPhotos,
+                                            plan = galleryPlan,
+                                            bandState = galleryListState,
+                                            selected = selected,
+                                            onPhotoTap = { index ->
+                                                val uri = visibleGalleryPhotos[index].uri
+                                                if (selected.contains(uri)) selected.remove(uri) else selected.add(uri)
+                                            },
+                                            modifier = Modifier.weight(1f).fillMaxWidth()
+                                                .nestedScroll(pullRefreshConnection)
+                                                .dragRangeSelect(galleryDrag)
                                         )
                                     }
-                                    DragRangeAutoScroll(
-                                        gesture = galleryDrag,
-                                        edgePx = with(density) { DRAG_AUTO_SCROLL_EDGE_DP.dp.toPx() },
-                                        maxStepPx = with(density) { DRAG_AUTO_SCROLL_MAX_STEP_DP.dp.toPx() },
-                                        bottomInsetPx = { 0f },
-                                        scrollBy = { dy -> galleryListState.scrollBy(dy) }
-                                    )
-                                    GalleryBentoGrid(
-                                        photos = visibleGalleryPhotos,
-                                        plan = galleryPlan,
-                                        bandState = galleryListState,
-                                        selected = selected,
-                                        onPhotoTap = { index ->
-                                            val uri = visibleGalleryPhotos[index].uri
-                                            if (selected.contains(uri)) selected.remove(uri) else selected.add(uri)
-                                        },
-                                        modifier = Modifier.weight(1f).fillMaxWidth()
-                                            .nestedScroll(pullRefreshConnection)
-                                            .dragRangeSelect(galleryDrag)
-                                    )
                                 }
                             }
                         }
@@ -4314,6 +4324,7 @@ private fun EditorialHeader(
     title: String,
     subtitle: String,
     modifier: Modifier = Modifier,
+    subtitleIcon: (@Composable RowScope.() -> Unit)? = null,
     trailing: @Composable RowScope.() -> Unit = {}
 ) {
     Row(
@@ -4333,21 +4344,40 @@ private fun EditorialHeader(
             )
             if (subtitle.isNotBlank()) {
                 Spacer(Modifier.height(7.dp))
-                Text(
-                    subtitle,
-                    color = Muted,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    letterSpacing = 0.2.sp,
-                    fontWeight = FontWeight.Normal,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        subtitle,
+                        color = Muted,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        letterSpacing = 0.2.sp,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    // 부제 바로 옆에 붙는 아이콘(갤러리 조회기간의 필터 해제 등).
+                    subtitleIcon?.invoke(this)
+                }
             }
         }
         // 아이콘은 배경·테두리 없이 그대로 둬 사진의 색감을 가리지 않는다.
         trailing()
     }
+}
+
+/**
+ * 갤러리 상단 부제에 쓰는 조회기간 라벨. 예) "조회기간: 2026.11.17~2026.11.19"
+ * 하루만 골랐어도 시작일과 종료일을 같은 값으로 두 번 쓴다.
+ */
+internal fun galleryFilterSubtitle(filter: GalleryDateFilter): String {
+    val start = filter.startDate
+    if (start != null) {
+        val formatter = DateTimeFormatter.ofPattern("yyyy.MM.dd")
+        val end = filter.endDate ?: start
+        return "조회기간: ${start.format(formatter)}~${end.format(formatter)}"
+    }
+    return "조회기간: ${filter.description()}"
 }
 
 /**
@@ -5907,13 +5937,14 @@ private fun GalleryCalendarDialog(
                                 onSelectDate = { date -> chooseDate(date) }
                             )
                         }
-                        Text(
-                            when {
-                                startDate == null -> "날짜를 선택하세요 · 좌우로 넘겨 달 이동"
-                                endDate == null -> "시작일: $startDate · 하루 조회 또는 종료일 선택"
-                                else -> "$startDate ~ $endDate"
-                            }, color = Muted, fontSize = 12.sp
-                        )
+                        // 선택한 날짜 범위만 표시한다(안내 문구는 두지 않는다).
+                        if (startDate != null) {
+                            Text(
+                                if (endDate == null) "$startDate ~ $startDate" else "$startDate ~ $endDate",
+                                color = Muted,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                     "months" -> {
                         Text("월을 하나 또는 여러 개 선택할 수 있어요.", color = Muted, fontSize = 12.sp)
@@ -5966,10 +5997,7 @@ private fun GalleryCalendarDialog(
             }) { Text("조회") }
         },
         dismissButton = {
-            Row {
-                TextButton(onClick = onClear) { Text("전체 보기") }
-                TextButton(onClick = onDismiss) { Text("취소") }
-            }
+            TextButton(onClick = onClear) { Text("전체 보기") }
         }
     )
 }

@@ -35,6 +35,18 @@ internal val LUCIDE_SVG_PATHS: Map<String, List<String>> = mapOf(
         "M12 17h.01",
         "M16 17h.01"
     ),
+    // calendar-x: 달력 + 오른쪽 아래 X. 공식 Lucide 원문
+    // <path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/>
+    // <path d="M3 9h18"/><path d="m14 13-4 4"/><path d="m10 13 4 4"/>
+    // rect는 calendar-days와 같은 사각형이라 모서리 라운드를 arc로 편 path를 그대로 쓴다.
+    "calendar-x" to listOf(
+        "M8 2v3",
+        "M16 2v3",
+        "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z",
+        "M3 9h18",
+        "m14 13-4 4",
+        "m10 13 4 4"
+    ),
     // map-pinned: 핀 + circle cx=12 cy=8 r=2 + 받침대
     "map-pinned" to listOf(
         "M18 8c0 3.613-3.869 7.429-5.393 8.795a1 1 0 0 1-1.214 0C9.87 15.429 6 11.613 6 8a6 6 0 0 1 12 0",

@@ -172,6 +172,24 @@ class LucideIconsTest {
     }
 
     @Test
+    fun calendarXKeepsTheOfficialLucideForm() {
+        // 날짜 필터 해제 아이콘: 장미선 님이 준 공식 Lucide calendar-x 원문
+        // (달력 테 + 오른쪽 아래 X) 6개 path
+        assertEquals(
+            listOf(
+                "M8 2v3",
+                "M16 2v3",
+                "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z",
+                "M3 9h18",
+                "m14 13-4 4",
+                "m10 13 4 4"
+            ),
+            LUCIDE_SVG_PATHS.getValue("calendar-x")
+        )
+        assertEquals(6, LucideIcons.get("calendar-x")!!.root.size)
+    }
+
+    @Test
     fun circleAndRectIconsKeepTheirSubPaths() {
         assertEquals(3, LUCIDE_SVG_PATHS.getValue("map-pinned").size)
         assertEquals(2, LUCIDE_SVG_PATHS.getValue("settings").size)

@@ -224,6 +224,46 @@ class TiltCropConsistencyTest {
         assertEquals(2250.0, inscribedTiltCropHeight(16f / 9f, 0f, 4000.0, 3000.0, 2250.0), 1.0)
     }
 
+    @Test
+    fun tiltPreviewZoomShowsTheSameAreaTheSaveKeeps() {
+        // 기울기 도구 화면과 저장이 같은 구도를 보여줘야 [자르기]로 넘어갈 때 사진이 튀지 않는다.
+        val cases = listOf(
+            4f / 3f to "3:4",
+            4f / 3f to "1:1",
+            3f / 2f to "16:9",
+            3f / 4f to "4:3",
+            1f to "9:16"
+        )
+        for ((sourceAspect, label) in cases) {
+            val frameAspect = cropRatioValue(label)
+            for (degrees in listOf(5f, -12f, 22f)) {
+                // 사진 높이를 1로 둔 정규화 좌표. 저장이 먼저 남기는 비율 크롭의 높이.
+                val ratioCropHeight = minOf(1.0, sourceAspect.toDouble() / frameAspect.toDouble())
+                // 미리보기가 보여주는 영역의 너비
+                val previewWidth = (ratioCropHeight * frameAspect) / tiltPreviewCoverScale(sourceAspect, frameAspect, degrees)
+                // 저장이 남기는 최대 중심 크롭의 너비
+                val inscribed = inscribedTiltCropHeight(frameAspect, degrees, sourceAspect.toDouble(), 1.0, ratioCropHeight)
+                assertEquals("$label $degrees°", inscribed * frameAspect, previewWidth, 0.005)
+            }
+        }
+    }
+
+    @Test
+    fun tiltPreviewZoomFallsBackToTheSimpleCoverScaleWhenAspectsAgree() {
+        for (aspect in listOf(1f, 4f / 3f, 3f / 4f, 16f / 9f)) {
+            for (degrees in listOf(3f, -9f, 20f)) {
+                assertEquals(
+                    "aspect=$aspect $degrees°",
+                    tiltCoverScale(aspect, degrees),
+                    tiltPreviewCoverScale(aspect, aspect, degrees),
+                    0.0001f
+                )
+            }
+        }
+        // 기울기 0도는 확대하지 않는다.
+        assertEquals(1f, tiltPreviewCoverScale(4f / 3f, 1f, 0f), 0.0001f)
+    }
+
     // ---------- 4. 도구를 오가도 기울기·자르기 값이 서로를 지우지 않는다 ----------
 
     @Test

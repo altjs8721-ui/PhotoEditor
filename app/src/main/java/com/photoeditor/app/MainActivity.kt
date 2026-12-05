@@ -4849,6 +4849,12 @@ private fun PhotoEditorScreen(
                         EditorPreview(
                             bitmap = previewBitmap,
                             state = state,
+                            sourceAspect = original?.let { source ->
+                                if (source.height == 0) 1f else {
+                                    val aspect = source.width.toFloat() / source.height.toFloat()
+                                    if (state.rotation % 180 == 0) aspect else 1f / aspect
+                                }
+                            } ?: 1f,
                             tiltToolActive = activeTool == "tilt",
                             rotationCompensation = photoRotationCompensation.value,
                             flipCompensation = photoFlipCompensation.value,
@@ -5228,6 +5234,7 @@ private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color
 private fun EditorPreview(
     bitmap: Bitmap,
     state: EditState,
+    sourceAspect: Float,
     tiltToolActive: Boolean,
     rotationCompensation: Float,
     flipCompensation: Float,
@@ -5241,7 +5248,7 @@ private fun EditorPreview(
         // 테두리(1.5dp)가 화면 가장자리에서 반만 잘리지 않도록 2dp만 안쪽에 둔다.
         val editRect = editRectFor(viewport, targetAspect, inset = with(density) { 2.dp.toPx() })
         val tilted = tiltToolActive || kotlin.math.abs(state.tiltDegrees) > 0.01f
-        val coverScale = if (tilted) tiltCoverScale(targetAspect, state.tiltDegrees) else 1f
+        val coverScale = if (tilted) tiltPreviewCoverScale(sourceAspect, targetAspect, state.tiltDegrees) else 1f
         val frameWidth = with(density) { editRect.width.toDp() }
         val frameHeight = with(density) { editRect.height.toDp() }
 
@@ -5319,6 +5326,25 @@ internal fun tiltCoverScale(aspect: Float, degrees: Float): Float {
     val cos = kotlin.math.abs(kotlin.math.cos(radians))
     val sin = kotlin.math.abs(kotlin.math.sin(radians))
     return (cos + sin * maxOf(safeAspect, 1f / safeAspect)).toFloat().coerceAtLeast(1f)
+}
+
+/**
+ * 기울기 도구 미리보기에서, 돌린 사진을 몇 배 확대해야 저장이 남기는 최대 중심 크롭이 프레임을 꼭 채는지.
+ *
+ * 사진 비율([sourceAspect])이 프레임 비율([frameAspect])과 같으면 [tiltCoverScale]과 같은 값이다.
+ * 다른 비율을 골랐을 때도 화면이 저장 결과와 같은 구도를 보여주도록, 사진 안의 그 비율 크롭과
+ * [inscribedTiltCropHeight]로 구한 최대 중심 크롭의 비율로 배율을 낸다.
+ */
+internal fun tiltPreviewCoverScale(sourceAspect: Float, frameAspect: Float, degrees: Float): Float {
+    if (kotlin.math.abs(degrees) < 0.01f) return 1f
+    val safeSource = if (sourceAspect.isFinite() && sourceAspect > 0f) sourceAspect else 1f
+    val safeFrame = if (frameAspect.isFinite() && frameAspect > 0f) frameAspect else 1f
+    if (kotlin.math.abs(safeSource - safeFrame) < 0.0005f) return tiltCoverScale(safeFrame, degrees)
+    // 사진 높이를 1로 둔 정규화 좌표. 저장이 먼저 남기는 비율 크롭의 높이가 ratioCropHeight다.
+    val ratioCropHeight = minOf(1.0, safeSource.toDouble() / safeFrame.toDouble())
+    val inscribedHeight = inscribedTiltCropHeight(safeFrame, degrees, safeSource.toDouble(), 1.0, ratioCropHeight)
+    if (inscribedHeight <= 0.0) return 1f
+    return (ratioCropHeight / inscribedHeight).toFloat().coerceAtLeast(1f)
 }
 
 private fun decodeBitmap(context: android.content.Context, uri: Uri, maxDimension: Int): Bitmap? {
@@ -5415,8 +5441,8 @@ internal fun inscribedTiltCropHeight(
     val radians = Math.toRadians(degrees.toDouble())
     val cosA = kotlin.math.cos(radians)
     val sinA = kotlin.math.sin(radians)
-    var low = 1.0
-    var high = maxHeight.coerceAtLeast(1.0)
+    var low = 0.0
+    var high = maxHeight.coerceAtLeast(0.0)
     repeat(36) {
         val candidateH = (low + high) / 2.0
         val candidateW = candidateH * safeAspect

@@ -2277,8 +2277,8 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
   LucideIconsTest에 원문·서브패스 수(3) 검증을 추가했다.
 
 2) 병합 앨범명 팝업(showMergeAlbumsDialog)
-- 자유 입력 OutlinedTextField 아래에 날짜(`calendar-days`)·위치(`map-pinned`)·기존 앨범 이름
-  (`folder`) 추천 칩을 가로 스크롤 한 줄씩 배치했다. 칩을 탭하면 입력칸의 커서 위치에 띄어쓰기로
+- 자유 입력 OutlinedTextField 아래에 추천 칩을 날짜·위치·기존 앨범 이름 구분 없이 하나의 목록으로
+  합쳐 `FlowRow`로 병렬 나열한다(12번 항목에서 구조 변경). 칩을 탭하면 입력칸의 커서 위치에 띄어쓰기로
   들어가고, 이미 들어 있으면 빠진다(복수 선택). 입력칸 기준으로 선택된 칩은 파란 배경/글자로 바뀐다.
   · 날짜 구간("A ~ B")의 한쪽만 지우면 남는 물결표와 쉼표를 정리한다(toggleMergeNameToken).
   · 이미 날짜·위치 추천과 완전히 같은 문자열인 앨범 이름은 중복으로 띄우지 않는다.
@@ -2525,3 +2525,39 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
  12) 휴지통 탭(전체/앨범/사진)이나 필터 줄을 길게 눌러도 엉뚱한 카드가 선택되지 않는지
  13) 휴지통 앨범 상세와 휴지통 목록에서 아래로 끌어 자동 스크롤할 때 하단 슬림 바에 가려진 마지막 줄까지
      선택이 이어지는지
+
+12. 2026-12-05 수정: 병합 추천 칩 FlowRow 병렬 나열
+
+1) 추천 칩 영역 구조 변경 (showMergeAlbumsDialog, MainActivity.kt)
+- 기존에는 날짜(`calendar-days`)·위치(`map-pinned`)·기존 앨범 이름(`folder`)을 줄 제목 + 아이콘과
+  함께 가로 스크롤 한 줄씩(총 3줄) 나눠 보여 주었다.
+- 이제 세 줄 구분과 줄 제목·아이콘을 없애고, 모든 추천 칩을 하나의 목록으로 합쳐
+  `ExperimentalLayoutApi`의 `FlowRow`로 줄바꿈하며 병렬 나열한다.
+  · 목록 구성: 날짜 요약 문자열(고유 날짜 2개 이상) + 개별 날짜들 + 감지된 모든 도시들
+    + 중복되지 않는 기존 앨범 이름들. 합친 뒤 distinct()로 중복을 한 번 더 제거한다.
+  · 간격: 가로 6dp, 세로 6dp. 칩은 아이콘 없는 미니 칩(알약 모양, 좌우 10dp·상하 6dp 패딩, 12sp)으로 통일했다.
+  · 선택 표시: 입력칸 텍스트에 칩 문자열이 들어 있으면 파란 배경(0xFFEAF1FF) + 파란 글자(Accent),
+    아니면 회색 배경(0xFFF2F4F8) + 기본 글자색(Ink). 탭 동작은 기존 그대로 toggleMergeNameToken을 호출해
+    커서 위치에 띄어쓰기로 추가/제거(복수 선택)된다.
+- 칩이 아주 많아 팝업이 지나치게 커지는 것을 막기 위해 칩 영역에 heightIn(max = 132dp) + verticalScroll을 두었다.
+- 안내 문구 처리
+  · 칩 목록이 비어 있으면 날짜·위치 안내를 " · "로 이어 한 줄로 보여 준다
+    (예: "촬영 날짜 정보 없음 · 위치 권한 없음"). 둘 다 없으면 "추천 이름 없음".
+  · 칩은 있지만 아직 채워지지 않은 종류가 있으면(예: 날짜 칩만 있고 위치는 "위치 확인 중...") FlowRow 아래에
+    작은 회색 글씨(11sp)로 그 안내만 덧붙인다.
+- 병합 대상 정리: 추천 칩 컴포저블 이름을 MergeSuggestionRow → MergeSuggestionChips로 바꾸고
+  icon 파라미터를 없앴다(이 팝업에서만 쓰던 함수다).
+- 기존 기능은 건드리지 않았다: 드래그 선택, 실제 병합 이동(mergeAlbums → movePhotosToAlbum),
+  입력칸 기본값(날짜 요약), 폴더명 중복 이름 예외(mergedAlbumFolderName), 이름 변경·삭제 흐름.
+
+2) 검증 (2026-12-05)
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL (AlbumMergeTest 11/11, DragSelectionTest 22/22, LucideIconsTest 9/9,
+  PhotoViewerInfoTest 6/6, ExampleUnitTest 1/1 = 49/49)
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL
+- 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
+  1) 앨범 2개 이상 선택 → [병합]에서 추천 칩이 날짜·위치·앨범 이름 구분 없이 여러 줄로 빽빽하게 나열되는지
+  2) 칩이 많을 때 칩 영역만 세로로 스크롤되고, 팝업 전체 스크롤과 부딪히지 않는지
+  3) 칩을 탭하면 입력칸 커서 위치에 띄어쓰기로 들어가고, 다시 탭하면 빠지며, 선택된 칩이 파랗게 보이는지
+  4) 위치 권한이 없거나 GPS가 없을 때 안내 문구가 칩 목록과 어색하지 않게 붙는지

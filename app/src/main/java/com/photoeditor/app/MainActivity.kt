@@ -57,6 +57,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -2670,41 +2672,32 @@ private fun PhotoEditorApp() {
                         "사진 ${mergePhotoCount}장을 한 폴더로 옮깁니다. 원본 파일은 지우지 않고 위치만 바꿉니다.",
                         color = Muted, fontSize = 12.sp
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("날짜", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        if (mergeAlbumDateChips.isEmpty()) {
-                            Text(mergeAlbumDateHint.ifBlank { "촬영 날짜 정보 없음" }, color = Muted, fontSize = 12.sp)
-                        } else {
-                            MergeSuggestionRow(
-                                icon = "calendar-days",
-                                tokens = mergeAlbumDateChips,
-                                nameText = mergeAlbumNameField.text,
-                                onToggle = { token -> mergeAlbumNameField = toggleMergeNameToken(mergeAlbumNameField, token) }
-                            )
-                        }
+                    // 날짜·위치·앨범 이름을 구분하지 않고 추천 칩을 하나의 목록으로 합쳐 병렬 나열한다.
+                    val suggestionTokens = buildList {
+                        addAll(mergeAlbumDateChips)
+                        addAll(mergeAlbumLocationChips)
+                        addAll(albumNameTokens)
+                    }.distinct()
+                    // 칩이 없는 종류의 안내 문구(날짜 확인 중…, 위치 권한 없음 등)만 따로 모은다.
+                    val suggestionHints = buildList {
+                        if (mergeAlbumDateChips.isEmpty() && mergeAlbumDateHint.isNotBlank()) add(mergeAlbumDateHint)
+                        if (mergeAlbumLocationChips.isEmpty() && mergeAlbumLocationHint.isNotBlank()) add(mergeAlbumLocationHint)
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("위치", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        if (mergeAlbumLocationChips.isEmpty()) {
-                            Text(mergeAlbumLocationHint.ifBlank { "위치 정보 없음" }, color = Muted, fontSize = 12.sp)
+                        if (suggestionTokens.isEmpty()) {
+                            Text(
+                                suggestionHints.joinToString(" · ").ifBlank { "추천 이름 없음" },
+                                color = Muted, fontSize = 12.sp
+                            )
                         } else {
-                            MergeSuggestionRow(
-                                icon = "map-pinned",
-                                tokens = mergeAlbumLocationChips,
+                            MergeSuggestionChips(
+                                tokens = suggestionTokens,
                                 nameText = mergeAlbumNameField.text,
                                 onToggle = { token -> mergeAlbumNameField = toggleMergeNameToken(mergeAlbumNameField, token) }
                             )
-                        }
-                    }
-                    if (albumNameTokens.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("앨범 이름", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            MergeSuggestionRow(
-                                icon = "folder",
-                                tokens = albumNameTokens,
-                                nameText = mergeAlbumNameField.text,
-                                onToggle = { token -> mergeAlbumNameField = toggleMergeNameToken(mergeAlbumNameField, token) }
-                            )
+                            if (suggestionHints.isNotEmpty()) {
+                                Text(suggestionHints.joinToString(" · "), color = Muted, fontSize = 11.sp)
+                            }
                         }
                     }
                 }
@@ -3390,40 +3383,39 @@ private fun SlimBarDestructiveButton(
 }
 
 /**
- * 병합 앨범명 팝업의 추천 칩 한 줄.
+ * 병합 앨범명 팝업의 추천 칩 영역.
+ * 날짜 요약·개별 날짜·감지된 도시·기존 앨범 이름을 구분 없이 한 목록으로 받아,
+ * FlowRow로 줄바꿈하며 병렬 나열한다. 아이콘 없는 미니 칩 스타일.
  * 탭하면 입력칸의 커서 위치에 띄어쓰기와 함께 들어가고, 이미 들어 있으면 빠진다(복수 선택).
- * 칩이 많아도 팝업이 넘치지 않도록 가로 스크롤로 보여 준다.
+ * 칩이 아주 많아도 팝업이 지나치게 커지지 않도록 높이를 제한하고 세로 스크롤한다.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MergeSuggestionRow(
-    icon: String,
+private fun MergeSuggestionChips(
     tokens: List<String>,
     nameText: String,
     onToggle: (String) -> Unit
 ) {
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+    FlowRow(
+        Modifier.fillMaxWidth()
+            .heightIn(max = 132.dp)
+            .verticalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         tokens.forEach { token ->
             val included = nameText.contains(token)
-            Row(
-                Modifier.clip(RoundedCornerShape(50))
+            Text(
+                token,
+                color = if (included) Accent else Ink,
+                fontSize = 12.sp,
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
                     .background(if (included) Color(0xFFEAF1FF) else Color(0xFFF2F4F8))
                     .clickable { onToggle(token) }
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                LucideIcon(icon, Modifier.size(14.dp), color = if (included) Accent else Muted)
-                Spacer(Modifier.size(4.dp))
-                Text(
-                    token,
-                    color = if (included) Accent else Ink,
-                    fontSize = 12.sp,
-                    maxLines = 1
-                )
-            }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            )
         }
     }
 }

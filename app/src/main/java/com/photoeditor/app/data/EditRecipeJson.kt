@@ -1,5 +1,6 @@
 package com.photoeditor.app.data
 
+import com.photoeditor.app.CropRect
 import com.photoeditor.app.EditState
 
 /**
@@ -9,7 +10,9 @@ import com.photoeditor.app.EditState
  * 나중에 같은 원본을 다시 열어 그대로 재편집할 수 있게 한다(재편집 UI는 다음 단계).
  *
  * - 키 순서는 항상 같다: rotation, flipX, flipY, tiltDegrees, cropRatio, cropCircle,
- *   cropX, cropY, cropScale, cropContentScale
+ *   cropX, cropY, cropScale, cropContentScale, cropRectLeft, cropRectTop, cropRectRight, cropRectBottom
+ * - 자르기 박스(cropRect*)는 갤럭시식 핸들 자르기의 정규화 박스다. 네 값이 모두 있을 때만 복원하고,
+ *   예전 기록처럼 없으면 null로 두어 기존 중앙 프레임 식(cropX/cropY/cropScale)으로 읽는다.
  * - 값이 없거나 깨진 JSON이면 `null`을 돌려주고, 부르는 쪽이 기본 [EditState]로 처리한다.
  * - Android 프레임워크(org.json)에 기대지 않고 순수 Kotlin으로 읽고 써서
  *   JVM 단위 테스트에서 그대로 검증할 수 있게 했다.
@@ -26,6 +29,10 @@ internal object EditRecipeJson {
     const val KEY_CROP_Y = "cropY"
     const val KEY_CROP_SCALE = "cropScale"
     const val KEY_CROP_CONTENT_SCALE = "cropContentScale"
+    const val KEY_CROP_RECT_LEFT = "cropRectLeft"
+    const val KEY_CROP_RECT_TOP = "cropRectTop"
+    const val KEY_CROP_RECT_RIGHT = "cropRectRight"
+    const val KEY_CROP_RECT_BOTTOM = "cropRectBottom"
 
     fun encode(state: EditState): String = buildString {
         append('{')
@@ -48,6 +55,15 @@ internal object EditRecipeJson {
         appendField(KEY_CROP_SCALE, number(state.cropScale))
         append(',')
         appendField(KEY_CROP_CONTENT_SCALE, number(state.cropContentScale))
+        append(',')
+        val rect = state.cropRect
+        appendField(KEY_CROP_RECT_LEFT, rect?.let { number(it.left) } ?: "null")
+        append(',')
+        appendField(KEY_CROP_RECT_TOP, rect?.let { number(it.top) } ?: "null")
+        append(',')
+        appendField(KEY_CROP_RECT_RIGHT, rect?.let { number(it.right) } ?: "null")
+        append(',')
+        appendField(KEY_CROP_RECT_BOTTOM, rect?.let { number(it.bottom) } ?: "null")
         append('}')
     }
 
@@ -69,7 +85,17 @@ internal object EditRecipeJson {
             cropY = (values[KEY_CROP_Y] as? Double)?.toFloat() ?: defaults.cropY,
             cropScale = (values[KEY_CROP_SCALE] as? Double)?.toFloat() ?: defaults.cropScale,
             cropContentScale = (values[KEY_CROP_CONTENT_SCALE] as? Double)?.toFloat()
-                ?: defaults.cropContentScale
+                ?: defaults.cropContentScale,
+            cropRect = run {
+                val left = values[KEY_CROP_RECT_LEFT] as? Double
+                val top = values[KEY_CROP_RECT_TOP] as? Double
+                val right = values[KEY_CROP_RECT_RIGHT] as? Double
+                val bottom = values[KEY_CROP_RECT_BOTTOM] as? Double
+                if (left != null && top != null && right != null && bottom != null) {
+                    val rect = CropRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+                    if (rect.isValid) rect else null
+                } else null
+            }
         )
     }
 

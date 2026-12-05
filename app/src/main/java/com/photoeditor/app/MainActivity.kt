@@ -351,8 +351,8 @@ private fun trashExpiryLabel(expiresAt: Long): String {
     return if (days <= 0) "오늘 만료" else "D-$days"
 }
 
-internal data class EditState(val rotation: Int = 0, val flipX: Boolean = false, val flipY: Boolean = false, val tiltDegrees: Float = 0f, val cropRatio: String? = null, val cropCircle: Boolean = false, val cropX: Float = 0f, val cropY: Float = 0f, val cropScale: Float = 1f, val cropContentScale: Float = 1f) {
-    val changed: Boolean get() = rotation != 0 || flipX || flipY || kotlin.math.abs(tiltDegrees) > 0.01f || cropRatio != null || cropCircle
+internal data class EditState(val rotation: Int = 0, val flipX: Boolean = false, val flipY: Boolean = false, val tiltDegrees: Float = 0f, val cropRatio: String? = null, val cropCircle: Boolean = false, val cropX: Float = 0f, val cropY: Float = 0f, val cropScale: Float = 1f, val cropContentScale: Float = 1f, val cropRect: CropRect? = null) {
+    val changed: Boolean get() = rotation != 0 || flipX || flipY || kotlin.math.abs(tiltDegrees) > 0.01f || cropRatio != null || cropCircle || cropRect != null
 }
 
 /**
@@ -373,7 +373,8 @@ internal fun cropBaseStateForCrop(state: EditState): EditState = state.copy(
     cropX = 0f,
     cropY = 0f,
     cropScale = 1f,
-    cropContentScale = 1f
+    cropContentScale = 1f,
+    cropRect = null
 )
 
 /** 편집 화면에서 시스템 뒤로가기를 눌렀을 때 할 일. */
@@ -4831,9 +4832,11 @@ private fun PhotoEditorScreen(
     var saving by remember { mutableStateOf(false) }
     var showDeleteDialog by remember(photo.uri) { mutableStateOf(false) }
     var activeTool by remember { mutableStateOf<String?>(null) }
-    var cropOrientation by remember { mutableStateOf("세로") }
-    var selectedCropRatio by remember { mutableStateOf("3:4") }
-    var cropPresetInitialized by remember { mutableStateOf(false) }
+    // 자르기 메뉴의 방향·비율 선택은 사진마다 새로 정한다. 이전 사진의 선택이 남아 있으면
+    // 세로 사진을 열었는데 4:3 같은 가로 비율이 기본으로 잡혀 프레임이 납작하게 보인다.
+    var cropOrientation by remember(photo.uri) { mutableStateOf("세로") }
+    var selectedCropRatio by remember(photo.uri) { mutableStateOf("3:4") }
+    var cropPresetInitialized by remember(photo.uri) { mutableStateOf(false) }
     var cropMenuStage by remember { mutableStateOf(false) }
     // 비율 칩 목록의 스크롤 위치. 가로/세로 비율을 오가도 위치가 유지된다.
     val cropRatioScroll = rememberScrollState()
@@ -4870,6 +4873,9 @@ private fun PhotoEditorScreen(
     // Tilt is deliberately excluded from bitmap generation during interactive preview.
     // The GPU layer below handles live rotation; the full-resolution transform is applied on save.
     val previewStateWithoutTilt = remember(state) { state.copy(tiltDegrees = 0f) }
+    // 자르기 화면의 기준 사진 비율(너비/높이). 기울기를 구운 기준 사진도 원본 비율을 유지한다.
+    val cropBaseAspect = cropBitmap?.let { if (it.height == 0) 1f else it.width.toFloat() / it.height }
+        ?: original?.let { baseAspectOf(it.width, it.height, state.rotation) } ?: 1f
     val currentBitmap = if (cropMode) cropBitmap else remember(original, previewStateWithoutTilt) {
         original?.let { applyTransforms(it, previewStateWithoutTilt) }
     }
@@ -4889,10 +4895,9 @@ private fun PhotoEditorScreen(
         original = withContext(Dispatchers.IO) { decodeBitmap(context, photo.uri, 0) }
         if (!cropPresetInitialized) {
             original?.let { bitmap ->
-                cropOrientation = if (bitmap.width >= bitmap.height) "가로" else "세로"
-                val candidates = if (cropOrientation == "가로") listOf("1:1" to 1f, "4:3" to 4f/3f, "5:4" to 5f/4f, "3:2" to 3f/2f, "5:3" to 5f/3f, "16:9" to 16f/9f) else listOf("1:1" to 1f, "3:4" to 3f/4f, "4:5" to 4f/5f, "2:3" to 2f/3f, "3:5" to 3f/5f, "9:16" to 9f/16f)
-                val actualRatio = bitmap.width.toFloat() / bitmap.height.toFloat()
-                selectedCropRatio = candidates.minByOrNull { kotlin.math.abs(kotlin.math.ln(actualRatio / it.second)) }?.first ?: selectedCropRatio
+                val (orientation, ratio) = defaultCropPreset(bitmap.width, bitmap.height)
+                cropOrientation = orientation
+                selectedCropRatio = ratio
                 cropPresetInitialized = true
             }
         }
@@ -5048,32 +5053,33 @@ private fun PhotoEditorScreen(
                                     ) {
                                         CropChip("가로", cropOrientation == "가로", fontSize = 12.sp) {
                                             cropOrientation = "가로"; cropMenuStage = true; selectedCropRatio = "4:3"
-                                            update(state.copy(cropRatio = "4:3", cropCircle = false, cropX = 0f, cropY = 0f, cropScale = 1f, cropContentScale = 1f))
+                                            update(cropStateForRatio(history[historyIndex], "4:3", false, cropBaseAspect))
                                         }
                                         CropChip("세로", cropOrientation == "세로", fontSize = 12.sp) {
                                             cropOrientation = "세로"; cropMenuStage = true; selectedCropRatio = "3:4"
-                                            update(state.copy(cropRatio = "3:4", cropCircle = false, cropX = 0f, cropY = 0f, cropScale = 1f, cropContentScale = 1f))
+                                            update(cropStateForRatio(history[historyIndex], "3:4", false, cropBaseAspect))
                                         }
                                         CropChip("원형", cropOrientation == "원형", fontSize = 12.sp) {
                                             cropOrientation = "원형"; cropMenuStage = true
-                                            update(state.copy(cropRatio = "1:1", cropCircle = true, cropX = 0f, cropY = 0f, cropScale = 1f, cropContentScale = 1f))
+                                            update(cropStateForRatio(history[historyIndex], "1:1", true, cropBaseAspect))
                                         }
                                     }
                                 } else {
                                     if (cropOrientation == "원형") {
                                         CropChip("원형 1:1", true, fontSize = 12.sp)
                                     } else {
-                                        val ratios = if (cropOrientation == "가로") listOf("1:1", "4:3", "5:4", "3:2", "16:9", "자유형") else listOf("1:1", "3:4", "4:5", "2:3", "3:5", "9:16", "자유형")
+                                        val ratios = if (cropOrientation == "가로") listOf("1:1", "4:3", "5:4", "3:2", "16:9", "자유") else listOf("1:1", "3:4", "4:5", "2:3", "3:5", "9:16", "자유")
                                         // 비율이 바뀌어도 화면 폭을 넘지 않도록 좌우 스크롤 안에서 알약 칩으로 나열한다.
                                         Row(
                                             Modifier.weight(1f).fillMaxHeight().horizontalScroll(cropRatioScroll),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            ratios.filterNot { it == "자유형" }.forEach { ratio ->
+                                            ratios.forEach { ratio ->
                                                 CropChip(ratio, ratio == selectedCropRatio) {
                                                     selectedCropRatio = ratio
-                                                    update(state.copy(cropRatio = ratio, cropCircle = false, cropX = 0f, cropY = 0f, cropScale = 1f, cropContentScale = 1f))
+                                                    // 자유는 박스 모양을 그대로 두고, 고정 비율은 박스 중심·넓이를 유지한 채 모양만 바꾼다.
+                                                    update(cropStateForRatio(history[historyIndex], ratio, false, cropBaseAspect))
                                                 }
                                             }
                                         }
@@ -5120,10 +5126,10 @@ private fun PhotoEditorScreen(
                                             onValueChange = { raw ->
                                                 val degrees = if (kotlin.math.abs(raw) < 0.25f) 0f else raw
                                                 val current = history[historyIndex]
-                                                val next = current.copy(
-                                                    tiltDegrees = degrees,
-                                                    cropRatio = current.cropRatio ?: selectedCropRatio
-                                                )
+                                                // 기울기는 자르기 비율을 새로 만들지 않는다. 예전에는 기울기를
+                                                // 조금만 움직여도 자르기 메뉴의 기본 비율이 state에 박혀,
+                                                // 세로 사진이 4:3 같은 가로 프레임으로 납작해져 보였다.
+                                                val next = stateAfterTiltChange(current, degrees)
                                                 if (next != current) {
                                                     history = history.toMutableList().also { it[historyIndex] = next }
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -5658,7 +5664,9 @@ private fun EditorPreview(
     BoxWithConstraints(modifier.clipToBounds(), contentAlignment = Alignment.Center) {
         val density = LocalDensity.current
         val bitmapAspect = if (bitmap.height == 0) 1f else bitmap.width.toFloat() / bitmap.height.toFloat()
-        val targetAspect = state.cropRatio?.let { cropRatioValue(it) } ?: bitmapAspect
+        // 자르기 박스가 있으면 이미 그 박스로 잘린 미리보기이므로 사진 자체의 비율을 쓴다.
+        // 비율이 없으면(기울기만 만진 상태 포함) 원본 사진 비율 그대로다.
+        val targetAspect = editorPreviewAspect(state, bitmapAspect)
         val viewport = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
         // 테두리(1.5dp)가 화면 가장자리에서 반만 잘리지 않도록 2dp만 안쪽에 둔다.
         val editRect = editRectFor(viewport, targetAspect, inset = with(density) { 2.dp.toPx() })
@@ -5889,9 +5897,12 @@ internal fun baseAspectOf(width: Int, height: Int, rotation: Int): Float {
     return if (rotation % 180 == 0) aspect else 1f / aspect
 }
 
-/** 자르기 비율 문자열("4:3")을 너비/높이 배율로. 알 수 없는 값이면 null. */
-private fun cropRatioOrNull(value: String?): Float? = when (value) {
-    null -> null
+/**
+ * 자르기 비율 문자열("4:3")을 너비/높이 배율로. 알 수 없는 값이면 null.
+ * "자유"(예전 화면의 "자유형")는 비율 고정 없이 박스 모양을 그대로 쓰므로 null이다.
+ */
+internal fun cropRatioOrNull(value: String?): Float? = when (value) {
+    null, "자유", "자유형" -> null
     "1:1" -> 1f; "3:4" -> 3f / 4f; "4:3" -> 4f / 3f
     "4:5" -> 4f / 5f; "5:4" -> 5f / 4f; "2:3" -> 2f / 3f
     "3:2" -> 3f / 2f; "3:5" -> 3f / 5f; "5:3" -> 5f / 3f
@@ -5943,11 +5954,6 @@ internal fun tiltBaseHeightNormalized(sourceAspect: Float, degrees: Float): Doub
     val safeSource = if (sourceAspect.isFinite() && sourceAspect > 0f) sourceAspect else 1f
     if (kotlin.math.abs(degrees) < 0.01f) return 1.0
     return inscribedTiltCropHeight(safeSource, degrees, safeSource.toDouble(), 1.0, 1.0)
-}
-
-private fun cropRegion(w: Int, h: Int, ratio: Float, state: EditState): android.graphics.Rect {
-    val window = cropWindowInPixels(w, h, ratio, state)
-    return android.graphics.Rect(window.left, window.top, window.left + window.width, window.top + window.height)
 }
 
 /** 미리보기용으로 긴 변을 maxSide 이하로 줄인다. 이미 작으면 원본을 그대로 돌려준다. */
@@ -6063,6 +6069,17 @@ internal fun clampCropPan(
             proposedY.coerceIn(-maxOffsetY, maxOffsetY)
 }
 
+/**
+ * 갤럭시 갤러리식 자르기 화면.
+ *
+ * 기준 사진은 편집 영역 안에 고정해 두고(기울기를 구운 사진은 그대로), 그 위의 자르기 박스만
+ * 손으로 끈다. 박스는 [EditState.cropRect]의 정규화 좌표 그대로 그리므로 화면에 보이는 박스와
+ * [applyTransforms]가 저장하는 픽셀 창이 같은 값에서 나온다.
+ *
+ * - 박스 안쪽 드래그: 이동 (사진 경계 안)
+ * - 모서리·변 핸들 드래그: 크기 조절 (자유 비율은 가로·세로 따로, 고정 비율은 비율 유지)
+ * - 바깥은 55% 딤, 안쪽은 3x3 격자(원형일 때는 원형 마스크)
+ */
 @Composable
 private fun CropEditor(
     bitmap: Bitmap,
@@ -6075,75 +6092,63 @@ private fun CropEditor(
     val change by rememberUpdatedState(onChange)
     val startGesture by rememberUpdatedState(onGestureStart)
     val endGesture by rememberUpdatedState(onGestureEnd)
-    val ratio = cropRatioValue(state.cropRatio)
+    val haptic = LocalHapticFeedback.current
+    val ratio = state.cropRatio?.let { cropRatioOrNull(it) }
     // Crop preview is capped for interactive rendering; export continues to use the full source bitmap.
     val previewBitmap = remember(bitmap) { downscaleForPreview(bitmap) }
+    val photoAspect = if (previewBitmap.height == 0) 1f else previewBitmap.width.toFloat() / previewBitmap.height.toFloat()
+    // 손가락 판정 반경(28dp 이상)과 박스 최소 크기(48dp).
+    val grabRadius = with(LocalDensity.current) { 30.dp.toPx() }
+    val minHandlePx = with(LocalDensity.current) { 48.dp.toPx() }
 
     Box(
-        Modifier.fillMaxSize().pointerInput(previewBitmap, ratio) {
+        Modifier.fillMaxSize().pointerInput(previewBitmap, photoAspect) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
+                val photo = editRectFor(Size(size.width.toFloat(), size.height.toFloat()), photoAspect)
+                if (photo.width <= 0f || photo.height <= 0f) return@awaitEachGesture
+                val startState = latest
+                // 비율은 제스처가 시작될 때의 상태에서 읽는다. 컴포지션 밖에서 캡처한 값을 쓰면
+                // 비율 칩을 바꾼 직후에도 예전 비율로 리사이즈되는 일이 생긴다.
+                val ratioLock = startState.cropRatio?.let { cropRatioOrNull(it) }
+                val startRect = startState.cropRect?.let { clampCropRect(it) }
+                    ?: ratioLock?.let { cropRectFittedToRatio(photoAspect, it) }
+                    ?: CropRect.FULL
+                val handle = cropHandleAt(
+                    down.position.x, down.position.y,
+                    photo.left, photo.top, photo.width, photo.height,
+                    startRect, grabRadius
+                ) ?: return@awaitEachGesture
+                down.consume()
                 startGesture()
-                val workingAtStart = latest
-                val (frameW, frameH) = cropFrameSize(size.width.toFloat(), size.height.toFloat(), ratio, workingAtStart.cropScale)
-                val l = (size.width - frameW) / 2f
-                val t = (size.height - frameH) / 2f
-                val handleRadius = 34.dp.toPx()
-                val nearCorner = listOf(
-                    Offset(l,t), Offset(l+frameW,t), Offset(l,t+frameH), Offset(l+frameW,t+frameH)
-                ).any { (it - down.position).getDistance() <= handleRadius }
-                var previousCentroid = down.position
-                do {
+                if (handle != CropHandle.INSIDE) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                val minWidth = maxOf(CROP_MIN_FRACTION, minHandlePx / photo.width)
+                val minHeight = maxOf(CROP_MIN_FRACTION, minHandlePx / photo.height)
+                var total = Offset.Zero
+                var working = startState
+                while (true) {
                     val event = awaitPointerEvent()
-                    val active = event.changes.filter { it.pressed }
-                    val previousPoints = active.map { it.previousPosition }
-                    val currentPoints = active.map { it.position }
-                    fun centroid(points: List<Offset>): Offset =
-                        if (points.isEmpty()) Offset.Zero else Offset(
-                            points.sumOf { it.x.toDouble() }.toFloat() / points.size,
-                            points.sumOf { it.y.toDouble() }.toFloat() / points.size
+                    val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                    val delta = pointer.position - pointer.previousPosition
+                    pointer.consume()
+                    if (!pointer.pressed) break
+                    total += delta
+                    // 박스는 제스처가 시작될 때의 모양에서 누적 이동량만큼만 계산한다(드리프트 방지).
+                    val nextRect = resizeCropRect(
+                        startRect, handle,
+                        total.x / photo.width, total.y / photo.height,
+                        ratioLock, photoAspect, minWidth, minHeight
+                    )
+                    if (nextRect != working.cropRect) {
+                        working = working.copy(
+                            cropRect = nextRect,
+                            cropX = 0f, cropY = 0f, cropScale = 1f, cropContentScale = 1f
                         )
-                    fun meanDistance(points: List<Offset>): Float {
-                        if (points.size < 2) return 0f
-                        val center = centroid(points)
-                        return points.map { (it - center).getDistance() }.average().toFloat()
+                        change(working)
                     }
-                    val pan = centroid(currentPoints) - centroid(previousPoints)
-                    val oldDistance = meanDistance(previousPoints)
-                    val newDistance = meanDistance(currentPoints)
-                    val zoom = if (oldDistance > 0.5f && newDistance > 0.5f) {
-                        (newDistance / oldDistance).coerceIn(0.985f, 1.015f)
-                    } else 1f
-                    val working = latest
-                    if (nearCorner && active.size == 1) {
-                        val delta = currentPoints.first() - previousPoints.first()
-                        val direction = if (down.position.x < size.width/2f) 1f else -1f
-                        val frameDelta = (delta.x * direction + delta.y * if (down.position.y < size.height/2f) 1f else -1f) / 2f
-                        val nextCropScale = (working.cropScale + frameDelta / minOf(size.width,size.height) * 2f).coerceIn(0.25f,1f)
-                        val fitted = clampCropPan(
-                            previewBitmap.width, previewBitmap.height, size.width, size.height,
-                            ratio, nextCropScale, working.cropContentScale, working.cropX, working.cropY
-                        )
-                        change(working.copy(cropScale = nextCropScale, cropX = fitted.first, cropY = fitted.second))
-                    } else {
-                        val contentScale = (working.cropContentScale * zoom).coerceIn(1f, 5f)
-                        val effectiveWidth = (previewBitmap.width * contentScale).toInt().coerceAtLeast(1)
-                        val effectiveHeight = (previewBitmap.height * contentScale).toInt().coerceAtLeast(1)
-                        val fit = minOf(size.width.toFloat() / effectiveWidth, size.height.toFloat() / effectiveHeight)
-                        val proposedX = working.cropX - pan.x / (fit * effectiveWidth)
-                        val proposedY = working.cropY - pan.y / (fit * effectiveHeight)
-                        val fitted = clampCropPan(
-                            previewBitmap.width, previewBitmap.height, size.width, size.height,
-                            ratio, working.cropScale, contentScale, proposedX, proposedY
-                        )
-                        change(working.copy(
-                            cropContentScale = contentScale,
-                            cropX = fitted.first,
-                            cropY = fitted.second
-                        ))
-                    }
-                    event.changes.forEach { if (it.pressed) it.consume() }
-                } while (event.changes.any { it.pressed })
+                }
                 endGesture()
             }
         }
@@ -6151,68 +6156,88 @@ private fun CropEditor(
         Image(
             previewBitmap.asImageBitmap(),
             contentDescription = null,
-            modifier = Modifier.fillMaxSize().graphicsLayer {
-                scaleX = state.cropContentScale
-                scaleY = state.cropContentScale
-                val fit = minOf(size.width / previewBitmap.width, size.height / previewBitmap.height)
-                translationX = -state.cropX * previewBitmap.width * fit * state.cropContentScale
-                translationY = -state.cropY * previewBitmap.height * fit * state.cropContentScale
-                clip = true
-            },
+            modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Fit
         )
 
         Canvas(Modifier.fillMaxSize()) {
-            // Image()는 ContentScale.Fit + graphicsLayer 배율로 그려진다.
-            // 같은 좌표계를 쓰려면 배율을 곱하기 전의 baseFit으로 사진 사각형을 구해야
-            // 디밍이 실제로 보이는 사진과 어긋나지 않는다.
-            val baseFit = minOf(size.width / previewBitmap.width, size.height / previewBitmap.height)
-            val contentScale = state.cropContentScale
-            val imageWidth = previewBitmap.width * baseFit * contentScale
-            val imageHeight = previewBitmap.height * baseFit * contentScale
-            val imageLeft = (size.width - imageWidth) / 2f - state.cropX * imageWidth
-            val imageTop = (size.height - imageHeight) / 2f - state.cropY * imageHeight
-            val visiblePhoto = Rect(
-                left = imageLeft.coerceIn(0f, size.width),
-                top = imageTop.coerceIn(0f, size.height),
-                right = (imageLeft + imageWidth).coerceIn(0f, size.width),
-                bottom = (imageTop + imageHeight).coerceIn(0f, size.height)
+            val photo = editRectFor(Size(size.width, size.height), photoAspect)
+            val rect = state.cropRect?.let { clampCropRect(it) }
+                ?: ratio?.let { cropRectFittedToRatio(photoAspect, it) }
+                ?: CropRect.FULL
+            val frame = Rect(
+                photo.left + rect.left * photo.width,
+                photo.top + rect.top * photo.height,
+                photo.left + rect.right * photo.width,
+                photo.top + rect.bottom * photo.height
             )
-
-            // 크롭 프레임은 캔버스 중앙에 고정되고 사진이 그 아래에서 움직인다.
-            val (frameWidth, frameHeight) = cropFrameSize(imageWidth, imageHeight, ratio, state.cropScale)
-            val frameLeft = ((size.width - frameWidth) / 2f).coerceIn(0f, size.width)
-            val frameTop = ((size.height - frameHeight) / 2f).coerceIn(0f, size.height)
-            val frameRight = (frameLeft + frameWidth).coerceIn(frameLeft, size.width)
-            val frameBottom = (frameTop + frameHeight).coerceIn(frameTop, size.height)
-            val frameW = frameRight - frameLeft
-            val frameH = frameBottom - frameTop
-            val frameRect = Rect(frameLeft, frameTop, frameRight, frameBottom)
-
-            // 현재 화면에 보이는 사진 영역에서 크롭 영역만 빼고 한 번에 어둡게 칠한다.
-            val photoPath = Path().apply { addRect(visiblePhoto) }
-            val framePath = Path().apply {
-                if (state.cropCircle) addOval(frameRect) else addRect(frameRect)
+            // 크롭 박스 바깥만 55%로 어둡게 덮는다. 원형은 원형 마스크 미리보기를 그대로 유지한다.
+            val outside = Path().apply { addRect(Rect(0f, 0f, size.width, size.height)) }
+            val hole = Path().apply {
+                if (state.cropCircle) addOval(frame) else addRect(frame)
             }
-            drawPath(Path.combine(PathOperation.Difference, photoPath, framePath), Color.Black.copy(alpha = 0.55f))
+            drawPath(Path.combine(PathOperation.Difference, outside, hole), Color.Black.copy(alpha = 0.55f))
 
             if (state.cropCircle) {
                 drawOval(
-                    color = Color.White,
-                    topLeft = Offset(frameLeft, frameTop),
-                    size = Size(frameW, frameH),
+                    color = Color.White.copy(alpha = 0.92f),
+                    topLeft = frame.topLeft,
+                    size = frame.size,
                     style = Stroke(1.5.dp.toPx())
                 )
             } else {
-                drawRect(Color.White, Offset(frameLeft, frameTop), Size(frameW, frameH), style = Stroke(1.5.dp.toPx()))
+                drawRect(
+                    color = Color.White.copy(alpha = 0.92f),
+                    topLeft = frame.topLeft,
+                    size = frame.size,
+                    style = Stroke(1.dp.toPx())
+                )
+                // 3x3 격자. 원형일 때는 원형 마스크가 격자를 대신한다.
+                for (i in 1..2) {
+                    drawLine(
+                        Color.White.copy(alpha = 0.6f),
+                        Offset(frame.left + frame.width * i / 3f, frame.top),
+                        Offset(frame.left + frame.width * i / 3f, frame.bottom),
+                        1.dp.toPx()
+                    )
+                    drawLine(
+                        Color.White.copy(alpha = 0.6f),
+                        Offset(frame.left, frame.top + frame.height * i / 3f),
+                        Offset(frame.right, frame.top + frame.height * i / 3f),
+                        1.dp.toPx()
+                    )
+                }
             }
-            // 3x3 격자선은 사각/원형 모두 한 번만 그린다.
-            for (i in 1..2) {
-                drawLine(Color.White.copy(alpha = 0.7f), Offset(frameLeft + frameW * i / 3f, frameTop), Offset(frameLeft + frameW * i / 3f, frameBottom), 1.dp.toPx())
-                drawLine(Color.White.copy(alpha = 0.7f), Offset(frameLeft, frameTop + frameH * i / 3f), Offset(frameRight, frameTop + frameH * i / 3f), 1.dp.toPx())
-            }
+            drawCropHandles(frame, thickness = 3.dp.toPx(), arm = 22.dp.toPx())
         }
     }
+}
+
+/** 네 모서리의 흰 L자 핸들과 네 변 중앙의 막대 핸들. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCropHandles(
+    frame: Rect,
+    thickness: Float,
+    arm: Float
+) {
+    val color = Color.White
+    val cap = androidx.compose.ui.graphics.StrokeCap.Round
+    fun line(start: Offset, end: Offset) = drawLine(color, start, end, thickness, cap = cap)
+    val armX = minOf(arm, frame.width / 2f)
+    val armY = minOf(arm, frame.height / 2f)
+    line(Offset(frame.left, frame.top + armY), Offset(frame.left, frame.top))
+    line(Offset(frame.left, frame.top), Offset(frame.left + armX, frame.top))
+    line(Offset(frame.right - armX, frame.top), Offset(frame.right, frame.top))
+    line(Offset(frame.right, frame.top), Offset(frame.right, frame.top + armY))
+    line(Offset(frame.left, frame.bottom - armY), Offset(frame.left, frame.bottom))
+    line(Offset(frame.left, frame.bottom), Offset(frame.left + armX, frame.bottom))
+    line(Offset(frame.right - armX, frame.bottom), Offset(frame.right, frame.bottom))
+    line(Offset(frame.right, frame.bottom), Offset(frame.right, frame.bottom - armY))
+    val barX = minOf(armX * 0.9f, frame.width * 0.2f)
+    val barY = minOf(armY * 0.9f, frame.height * 0.2f)
+    line(Offset(frame.center.x - barX, frame.top), Offset(frame.center.x + barX, frame.top))
+    line(Offset(frame.center.x - barX, frame.bottom), Offset(frame.center.x + barX, frame.bottom))
+    line(Offset(frame.left, frame.center.y - barY), Offset(frame.left, frame.center.y + barY))
+    line(Offset(frame.right, frame.center.y - barY), Offset(frame.right, frame.center.y + barY))
 }
 
 private fun applyTransforms(source: Bitmap, state: EditState): Bitmap {
@@ -6244,15 +6269,21 @@ private fun applyTransforms(source: Bitmap, state: EditState): Bitmap {
     ) transformed else Bitmap.createBitmap(
         transformed, baseWindow.left, baseWindow.top, baseWindow.width, baseWindow.height
     )
-    // 2) 자르기: 기준 사진 위에서 CropEditor가 그리는 프레임과 같은 식(cropRegion)으로 한 번 더 자른다.
-    //    기준 사진의 비율과 다른 비율을 고르면 그 프레임만큼만 남고, 비율을 고르지 않았으면 기준 사진이 곧 결과다.
-    val ratio = state.cropRatio?.let { cropRatioOrNull(it) } ?: return base
-    // Final export guard: cropRegion clamps every edge to the actual bitmap bounds.
-    val region = cropRegion(base.width, base.height, ratio, state)
-    val safeLeft = region.left.coerceIn(0, base.width - 1)
-    val safeTop = region.top.coerceIn(0, base.height - 1)
-    val safeWidth = region.width().coerceIn(1, base.width - safeLeft)
-    val safeHeight = region.height().coerceIn(1, base.height - safeTop)
+    // 2) 자르기: 자르기 화면의 박스(CropEditor)와 같은 정규화 좌표에서 픽셀 창을 낸다.
+    //    비율이 고정되어 있어도 박스가 최종 모양이므로 비율을 다시 계산하지 않는다(자유 비율 포함).
+    //    예전 기록처럼 박스가 없는 상태만 기존 중앙 프레임 식(cropWindowInPixels)으로 계산한다.
+    val cropRect = state.cropRect
+    val ratio = state.cropRatio?.let { cropRatioOrNull(it) }
+    val window = when {
+        cropRect != null -> cropWindowForRect(cropRect, base.width, base.height)
+        ratio != null -> cropWindowInPixels(base.width, base.height, ratio, state)
+        else -> return base
+    }
+    // Final export guard: every edge is clamped to the actual bitmap bounds.
+    val safeLeft = window.left.coerceIn(0, base.width - 1)
+    val safeTop = window.top.coerceIn(0, base.height - 1)
+    val safeWidth = window.width.coerceIn(1, base.width - safeLeft)
+    val safeHeight = window.height.coerceIn(1, base.height - safeTop)
     val cropped = Bitmap.createBitmap(base, safeLeft, safeTop, safeWidth, safeHeight)
     // Bitmap.createBitmap() may return the original object when the matrix is identity.
     // Never recycle the editor's source bitmap: Compose may need it again on the next

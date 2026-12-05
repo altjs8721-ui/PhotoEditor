@@ -51,6 +51,38 @@ class EditRecipeJsonTest {
     }
 
     @Test
+    fun cropRectRoundTrip() {
+        val state = EditState(
+            cropRatio = "자유",
+            cropRect = CropRect(0.125f, 0.25f, 0.875f, 0.75f)
+        )
+        val decoded = EditRecipeJson.decode(EditRecipeJson.encode(state))
+        assertEquals(state, decoded)
+        assertEquals(CropRect(0.125f, 0.25f, 0.875f, 0.75f), decoded!!.cropRect)
+    }
+
+    @Test
+    fun legacyRecipeWithoutCropRectDecodesAsNullBox() {
+        // 예전 기록은 박스 키가 없다. 그때는 null로 두고 기존 중앙 프레임 식으로 읽는다.
+        val decoded = EditRecipeJson.decode("{\"cropRatio\":\"3:4\",\"cropScale\":0.6}")
+        assertNull(decoded!!.cropRect)
+        assertEquals(0.6f, decoded.cropScale, 0.0001f)
+    }
+
+    @Test
+    fun brokenCropRectFallsBackToNull() {
+        // 네 값 중 하나가 없거나 뒤집혀 있으면 박스를 버리고 예전 방식으로 돌아간다.
+        assertNull(
+            EditRecipeJson.decode("{\"cropRectLeft\":0.2,\"cropRectTop\":0.2,\"cropRectRight\":0.8}")!!.cropRect
+        )
+        assertNull(
+            EditRecipeJson.decode(
+                "{\"cropRectLeft\":0.9,\"cropRectTop\":0.9,\"cropRectRight\":0.1,\"cropRectBottom\":0.1}"
+            )!!.cropRect
+        )
+    }
+
+    @Test
     fun encodedJsonHasStableKeysAndTypes() {
         val json = EditRecipeJson.encode(EditState(rotation = 90, cropRatio = "1:1"))
         // DB에 쌓이는 형식 자체를 고정한다. 키 이름을 바꾸면 기존 기록을 못 읽게 된다.

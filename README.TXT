@@ -2561,3 +2561,61 @@ Lucide 아이콘을 LucideIcons.kt로 분리하고 공식 SVG 원문 적용 (202
   2) 칩이 많을 때 칩 영역만 세로로 스크롤되고, 팝업 전체 스크롤과 부딪히지 않는지
   3) 칩을 탭하면 입력칸 커서 위치에 띄어쓰기로 들어가고, 다시 탭하면 빠지며, 선택된 칩이 파랗게 보이는지
   4) 위치 권한이 없거나 GPS가 없을 때 안내 문구가 칩 목록과 어색하지 않게 붙는지
+
+13. 2026-12-05 수정: 기울기·반전 4가지 (각도 정렬, 슬라이더 Undo, 편집 영역 표시, 반전 아이콘)
+
+1) 기울기 각도 숫자 정렬 (MainActivity.kt, tilt 상세 옵션)
+- 각도 텍스트를 슬라이더와 같은 Row 구조(weight(1f) + 초기화 아이콘 40dp 자리)에 넣어,
+  숫자 중심과 아래 TiltRuler의 파란 기준선이 수직 일직선에 놓이게 했다.
+- TiltRuler에 붙어 있던 padding(end = 2.dp)를 없애 두 영역의 폭을 정확히 맞췄다.
+- 오른쪽 초기화(undo-2) 아이콘과 같은 폭의 Spacer로 위 Row의 균형을 맞춘다.
+
+2) 기울기 슬라이더 1회 터치·드래그 Undo (historyAfterGesture / historyAfterEdit)
+- 기존: 손을 떼면 history = history.take(historyIndex) + finish 로, 드래그 중 덮어쓴
+  history[historyIndex]의 이전 상태(start)가 사라져 Undo가 남지 않았다.
+- 수정: history = history.take(historyIndex) + start + finish 로 이전 상태를 되살리고
+  historyIndex = lastIndex. 이제 한 번 터치/한 번 드래그가 정확히 1개의 Undo 스텝이 된다(공통 함수 historyAfterGesture).
+- 같은 프레임에서 startGesture → changeValue → endGesture가 끝나는 터치도 누락되지 않도록,
+  onGestureEnd/onValueChange가 rememberUpdatedState(latestEditState) 대신 history[historyIndex]를
+  직접 읽는다(update() 비교 기준도 state → history[historyIndex]로 변경).
+- 초기화 아이콘 클릭(tiltDegrees = 0f)도 update()를 통해 1개의 Undo 스텝으로 기록된다.
+- 자르기 제스처의 종료 처리도 같은 규칙(historyAfterGesture)으로 맞춰, 이전 상태를 보존한다.
+
+3) 기울기 편집 시 사각형 편집 영역 표시 (EditorPreview, editRectFor, tiltCoverScale)
+- 기존: 사진 전체가 기울어진 채 배경 위에 떠 있고 3x3 격자만 화면 전체에 덮여, 저장될 영역이 보이지 않았다.
+- 이제 뷰포트 중앙에 실제 저장 비율(cropRatio가 있으면 그 비율, 없으면 currentBitmap 비율)의
+  고정 직사각형 editRect를 잡고, 사진은 그 프레임에 Fit 후 기울기만큼 회전·확대한다.
+- 확대 배율 tiltCoverScale = |cos| + |sin| * max(aspect, 1/aspect) 는 applyTransforms가 기울기 저장 시
+  이진 탐색으로 찾는 최대 중심 크롭과 같은 기하라서, 화면의 프레임 = 저장 결과의 프레임이 된다.
+  (TiltEditorTest가 applyTransforms와 같은 식으로 계산한 값과 대조한다.)
+- activeTool == "tilt": 컨테이너 clipToBounds, editRect 바깥은 Color.Black 55% 디밍,
+  editRect에 흰색 1.5dp 테두리 + 프레임 안쪽에만 3x3 격자. 사진은 프레임 밖으로 뻗어 나간다.
+- activeTool != "tilt" 이고 기울기가 적용된 상태: 사진을 editRect로 클리핑해 저장될 직사각형 결과 그대로 보여준다.
+  (기울기가 없을 때는 클리핑하지 않아 회전 애니메이션이 프레임에 잘리지 않는다.)
+- 기존 CanvasGrid 컴포저블은 EditorPreview의 오버레이 Canvas로 대체했다(격자는 editRect 안쪽에만).
+
+4) 좌우반전 아이콘 애니메이션 (flip → CanvasAnimatedIcons, flipProgress 450ms)
+- 기존: EditorToolButton이 아이콘 전체를 rotationY 260ms로 돌리고, 같은 순간 update()가
+  고해상도 applyTransforms를 동기 실행해 프레임이 끊겨 애니메이션이 보일 때도 있고 없을 때도 있었다.
+- 이제 Lucide carets-to-axis-dashed-vertical의 가운데 세로 점선 4개는 고정하고,
+  좌우 꺾쇠 2개만 기준선(12,12) 중심으로 수평 반전시킨다.
+  flipMirrorScale(p) = cos(2πp) 이므로 0 → 0.5 → 1 에서 scaleX가 1 → -1 → 1 로,
+  두 꺾쇠가 서로 반대편으로 자리를 바꿨다가 제자리로 돌아온다.
+- 길이 450ms LinearEasing. 탭 즉시 애니메이션을 시작하고 withFrameNanos로 한 프레임을 먼저 그린 뒤
+  비트맵 반전(update)과 사진 반전 보정(photoFlipCompensation)을 적용해 첫 프레임이 씹히지 않는다.
+
+5) 검증 (2026-12-05)
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL (AlbumMergeTest 11, DragSelectionTest 22, ExampleUnitTest 1, LucideIconsTest 9,
+  PhotoViewerInfoTest 6, TiltEditorTest 16 = 65/65)
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug -Pandroid.builder.sdkDownload=false --max-workers=1`
+  → BUILD SUCCESSFUL. 남은 경고는 기존 ExifInterface/Geocoder deprecated 경고뿐이다.
+- 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
+  1) 기울기 도구에서 각도 숫자(0.0°) 중심과 슬라이더 파란 기준선이 위아래로 정확히 맞는지
+  2) 슬라이더를 한 번 톡 누르거나 한 번 드래그한 뒤 Undo 한 번이면 기울기 직전으로 돌아가는지
+     (두 번 눌러야 돌아가거나 되돌아가지 않으면 실패), 초기화 아이콘도 Undo 한 번으로 풀리는지
+  3) 기울기 도구에서 저장될 사각형 프레임(흰 테두리)이 보이고, 바깥이 어둡게 덮이며,
+     기울기를 키워도 프레임 안에 빈 여백이 생기지 않는지(사진이 확대·회전되는지)
+  4) 기울기 도구를 닫으면 프레임 밖이 잘린 채 저장 결과처럼 보이는지, 저장본과 구도가 같은지
+  5) 반전을 누를 때마다 아이콘 기준선은 그대로 있고 좌우 꺾쇠만 반전 모션이 또렷하게 보이는지(450ms)
+  6) 반전 직후 사진 좌우 반전과 저장 결과가 그대로인지, 반전 후 회전/자르기/기울기를 이어서 해도 문제가 없는지

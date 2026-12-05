@@ -95,6 +95,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -103,6 +104,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -328,9 +330,52 @@ private fun trashExpiryLabel(expiresAt: Long): String {
     return if (days <= 0) "오늘 만료" else "D-$days"
 }
 
-private data class EditState(val rotation: Int = 0, val flipX: Boolean = false, val flipY: Boolean = false, val tiltDegrees: Float = 0f, val cropRatio: String? = null, val cropCircle: Boolean = false, val cropX: Float = 0f, val cropY: Float = 0f, val cropScale: Float = 1f, val cropContentScale: Float = 1f) {
+internal data class EditState(val rotation: Int = 0, val flipX: Boolean = false, val flipY: Boolean = false, val tiltDegrees: Float = 0f, val cropRatio: String? = null, val cropCircle: Boolean = false, val cropX: Float = 0f, val cropY: Float = 0f, val cropScale: Float = 1f, val cropContentScale: Float = 1f) {
     val changed: Boolean get() = rotation != 0 || flipX || flipY || kotlin.math.abs(tiltDegrees) > 0.01f || cropRatio != null || cropCircle
 }
+
+/**
+ * 한 번의 제스처(기울기 드래그·탭, 자르기 드래그)를 Undo 히스토리에 반영한 결과.
+ *
+ * 제스처 중에는 history[historyIndex]를 새 값으로 덮어쓰기만 하므로, 손을 떼는 시점에는
+ * 제스처 직전 상태(start)를 히스토리에 다시 세워 두고 그 뒤에 마지막 값(finish)을 쌓아야
+ * Undo가 정확히 한 단계만 되돌린다.
+ *
+ * @return (새 히스토리, 새 인덱스). 값이 바뀌지 않은 터치라면 null(히스토리 변화 없음).
+ */
+internal fun historyAfterGesture(
+    history: List<EditState>,
+    historyIndex: Int,
+    start: EditState,
+    finish: EditState
+): Pair<List<EditState>, Int>? {
+    if (historyIndex !in history.indices) return null
+    if (finish == start) return null
+    val next = history.take(historyIndex) + start + finish
+    return next to next.lastIndex
+}
+
+/**
+ * 탭 한 번처럼 새 상태를 히스토리 끝에 더하는 편집(대표적으로 기울기 초기화)을 반영한 결과.
+ * 현재 상태와 같으면 아무것도 하지 않는다(Undo 스텝을 만들지 않는다).
+ */
+internal fun historyAfterEdit(
+    history: List<EditState>,
+    historyIndex: Int,
+    next: EditState
+): Pair<List<EditState>, Int>? {
+    if (historyIndex !in history.indices) return null
+    if (next == history[historyIndex]) return null
+    val updated = history.take(historyIndex + 1) + next
+    return updated to updated.lastIndex
+}
+
+/**
+ * 반전 아이콘 좌우 도형의 수평 반전 배율(0.0 → 1.0 진행률).
+ * 0에서 시작해 0.5에서 -1(좌우 도형이 자리를 바꿈), 1에서 다시 1로 돌아온다.
+ */
+internal fun flipMirrorScale(progress: Float): Float =
+    kotlin.math.cos(progress.coerceIn(0f, 1f) * (2.0 * Math.PI)).toFloat()
 
 private fun galleryReadPermissions(): Array<String> = when {
     Build.VERSION.SDK_INT >= 34 -> arrayOf(
@@ -4085,7 +4130,7 @@ private fun PhotoEditorScreen(
     var original by remember(photo.uri) { mutableStateOf<Bitmap?>(null) }
     var history by remember(photo.uri) { mutableStateOf(listOf(EditState())) }
     var historyIndex by remember(photo.uri) { mutableIntStateOf(0) }
-    // A complete slider drag is one undoable edit, regardless of how many
+    // A complete slider drag or tap is one undoable edit, regardless of how many
     // intermediate degree values are emitted while the finger moves.
     var tiltGestureStart by remember(photo.uri) { mutableStateOf<EditState?>(null) }
     var cropGestureStart by remember(photo.uri) { mutableStateOf<EditState?>(null) }
@@ -4099,7 +4144,8 @@ private fun PhotoEditorScreen(
     // 비율 칩 목록의 스크롤 위치. 가로/세로 비율을 오가도 위치가 유지된다.
     val cropRatioScroll = rememberScrollState()
     val rotateIconAngle = remember { Animatable(0f) }
-    val flipIconAngle = remember { Animatable(0f) }
+    // 반전 아이콘은 통째로 돌리지 않고, 기준선은 고정한 채 좌우 도형만 반전시킨다.
+    val flipProgress = remember { Animatable(0f) }
     // The transformed bitmap updates immediately; these compensating layers animate
     // the displayed photo from its previous appearance into the new transform.
     val photoRotationCompensation = remember { Animatable(0f) }
@@ -4141,7 +4187,6 @@ private fun PhotoEditorScreen(
         }
     }
 
-    val latestEditState by rememberUpdatedState(state)
     val cropMode = activeTool == "crop" && state.cropRatio != null
     val baseState = state.copy(
         cropRatio = null,
@@ -4194,9 +4239,11 @@ private fun PhotoEditorScreen(
     }
 
     fun update(next: EditState) {
-        if (next == state) return
-        history = history.take(historyIndex + 1) + next
-        historyIndex = history.lastIndex
+        // 같은 프레임에서 연달아 상태가 바뀔 수 있으므로 리컴포지션 전 값(state)이 아니라
+        // 히스토리의 현재 값을 기준으로 비교한다.
+        val updated = historyAfterEdit(history, historyIndex, next) ?: return
+        history = updated.first
+        historyIndex = updated.second
     }
 
     fun openTool(tool: String) {
@@ -4273,17 +4320,20 @@ private fun PhotoEditorScreen(
                                 photoRotationCompensation.animateTo(0f, tween(400, easing = androidx.compose.animation.core.FastOutSlowInEasing))
                             }
                         })
-                        EditorToolButton("flip", "반전", rotationY = flipIconAngle.value, onClick = {
+                        EditorToolButton("flip", "반전", flipProgress = flipProgress.value, onClick = {
                             // 반전은 하위 메뉴 없이 탭 즉시 좌우 반전만 실행한다.
+                            // 아이콘 모션(450ms)을 먼저 띄우고, 비트맵 반전은 그 다음 프레임에 적용해
+                            // 무거운 applyTransforms가 아이콘 애니메이션의 첫 프레임을 먹지 않게 한다.
                             scope.launch {
+                                flipProgress.snapTo(0f)
+                                val iconAnimation = launch {
+                                    flipProgress.animateTo(1f, tween(450, easing = androidx.compose.animation.core.LinearEasing))
+                                }
+                                withFrameNanos { }   // 아이콘 애니메이션의 첫 프레임을 먼저 그린다.
                                 photoFlipCompensation.snapTo(-1f)
                                 update(state.copy(flipX = !state.flipX))
-                                launch {
-                                    flipIconAngle.snapTo(0f)
-                                    flipIconAngle.animateTo(180f, tween(260))
-                                    flipIconAngle.snapTo(0f)
-                                }
                                 photoFlipCompensation.animateTo(1f, tween(320, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                                iconAnimation.join()
                             }
                         })
                         EditorToolButton("crop", "자르기", onClick = { cropMenuStage = false; openTool("crop") })
@@ -4376,12 +4426,24 @@ private fun PhotoEditorScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Text(
-                                        "${"%.1f".format(java.util.Locale.US, state.tiltDegrees)}°",
-                                        color = Ink,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                    // 각도 숫자는 아래 TiltRuler와 똑같은 가로 영역(초기화 아이콘 40dp 자리 제외)에
+                                    // 두어, 숫자 중심과 슬라이더의 파란 기준선이 수직으로 일치하게 한다.
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                            Text(
+                                                "${"%.1f".format(java.util.Locale.US, state.tiltDegrees)}°",
+                                                color = Ink,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        // 오른쪽 초기화 아이콘과 같은 폭의 빈 자리(균형 스페이서).
+                                        Spacer(Modifier.width(40.dp))
+                                    }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -4397,7 +4459,7 @@ private fun PhotoEditorScreen(
                                             },
                                             onValueChange = { raw ->
                                                 val degrees = if (kotlin.math.abs(raw) < 0.25f) 0f else raw
-                                                val current = latestEditState
+                                                val current = history[historyIndex]
                                                 val next = current.copy(
                                                     tiltDegrees = degrees,
                                                     cropRatio = current.cropRatio ?: selectedCropRatio
@@ -4409,20 +4471,26 @@ private fun PhotoEditorScreen(
                                             },
                                             onGestureEnd = {
                                                 val start = tiltGestureStart
-                                                val finish = latestEditState
-                                                if (start != null && finish != start) {
-                                                    history = history.take(historyIndex) + finish
-                                                    historyIndex = history.lastIndex
+                                                if (start != null) {
+                                                    // 같은 프레임에서 끝나는 터치도 상태를 잃지 않도록 리컴포지션 전 값이 아니라
+                                                    // 히스토리의 현재 값을 마지막 상태로 쓴다. 드래그 중 덮어쓴 이전 상태(start)를
+                                                    // 살려 두어야 Undo가 제스처 직전으로 돌아간다.
+                                                    val committed = historyAfterGesture(history, historyIndex, start, history[historyIndex])
+                                                    if (committed != null) {
+                                                        history = committed.first
+                                                        historyIndex = committed.second
+                                                    }
                                                 }
                                                 tiltGestureStart = null
                                             },
-                                            modifier = Modifier.weight(1f).padding(end = 2.dp)
+                                            modifier = Modifier.weight(1f)
                                         )
                                         // Dedicated right-side slot: always visible, no background.
                                         Box(
                                             modifier = Modifier.width(40.dp).height(48.dp).clickable {
                                                 tiltGestureStart = null
-                                                update(state.copy(tiltDegrees = 0f))
+                                                // 초기화도 정확히 1개의 Undo 스텝으로 기록한다.
+                                                update(history[historyIndex].copy(tiltDegrees = 0f))
                                             },
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -4504,43 +4572,39 @@ private fun PhotoEditorScreen(
                 IconAction("x", enabled = true, onClick = onRequestExit)
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (currentBitmap == null) CircularProgressIndicator() else {
-                    Box(Modifier.fillMaxWidth().fillMaxHeight(0.92f), contentAlignment = Alignment.Center) {
-                        if (cropMode) {
+                val previewBitmap = currentBitmap
+                if (previewBitmap == null) CircularProgressIndicator() else {
+                    if (cropMode) {
+                        Box(Modifier.fillMaxWidth().fillMaxHeight(0.92f), contentAlignment = Alignment.Center) {
                             CropEditor(
-                                currentBitmap, state,
+                                previewBitmap, state,
                                 onGestureStart = { if (cropGestureStart == null) cropGestureStart = history[historyIndex] },
                                 onChange = { next ->
                                     history = history.toMutableList().also { it[historyIndex] = next }
                                 },
                                 onGestureEnd = {
                                     val start = cropGestureStart
-                                    val finish = latestEditState
-                                    if (start != null && finish != start) {
-                                        history = history.take(historyIndex + 1) + finish
-                                        historyIndex = history.lastIndex
+                                    if (start != null) {
+                                        // 자르기 제스처도 한 번에 Undo 한 단계가 되도록 이전 상태를 살린다.
+                                        val committed = historyAfterGesture(history, historyIndex, start, history[historyIndex])
+                                        if (committed != null) {
+                                            history = committed.first
+                                            historyIndex = committed.second
+                                        }
                                     }
                                     cropGestureStart = null
                                 }
                             )
-                        } else {
-                            Image(
-                                currentBitmap.asImageBitmap(),
-                                null,
-                                Modifier.fillMaxSize().graphicsLayer {
-                                    val angle = Math.toRadians(state.tiltDegrees.toDouble())
-                                    val absCos = kotlin.math.abs(kotlin.math.cos(angle)).toFloat()
-                                    val absSin = kotlin.math.abs(kotlin.math.sin(angle)).toFloat()
-                                    val aspect = if (currentBitmap.height == 0) 1f else currentBitmap.width.toFloat() / currentBitmap.height.toFloat()
-                                    val coverFactor = 1f / (absCos + absSin * minOf(aspect, 1f / aspect))
-                                    rotationZ = state.tiltDegrees + photoRotationCompensation.value
-                                    scaleX = coverFactor * photoFlipCompensation.value
-                                    scaleY = coverFactor
-                                },
-                                contentScale = ContentScale.Fit
-                            )
-                            CanvasGrid(Modifier.fillMaxSize())
                         }
+                    } else {
+                        EditorPreview(
+                            bitmap = previewBitmap,
+                            state = state,
+                            tiltToolActive = activeTool == "tilt",
+                            rotationCompensation = photoRotationCompensation.value,
+                            flipCompensation = photoFlipCompensation.value,
+                            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.92f)
+                        )
                     }
                 }
             }
@@ -4779,10 +4843,10 @@ private fun GalleryCalendarDialog(
 }
 
 @Composable
-private fun EditorToolButton(icon: String, label: String, rotation: Float = 0f, rotationY: Float = 0f, onClick: () -> Unit) {
+private fun EditorToolButton(icon: String, label: String, rotation: Float = 0f, flipProgress: Float = 0f, onClick: () -> Unit) {
     Column(Modifier.width(64.dp).fillMaxHeight().clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         // 편집 도구 아이콘은 30dp, 선 굵기 2px로 통일한다.
-        LucideIcon(icon, Modifier.size(30.dp).graphicsLayer { rotationZ = rotation; this.rotationY = rotationY }, strokeWidth = 2f)
+        LucideIcon(icon, Modifier.size(30.dp).graphicsLayer { rotationZ = rotation }, strokeWidth = 2f, flipProgress = flipProgress)
         Spacer(Modifier.height(5.dp))
         Text(label, color = Color(0xFF555B63), fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
@@ -4797,14 +4861,16 @@ private fun IconAction(name: String, enabled: Boolean, onClick: () -> Unit) {
 
 // 아이콘 자체에 좌표 애니메이션이 있어 ImageVector 대신 Canvas로 그리는 이름들.
 // crop은 두 모서리를 중앙으로 수축시키고, tilt는 가운데 수평선을 고정한 채 사각형만 기울인다.
-// rotate/flip은 ImageVector(Lucide 원문)를 그대로 그리고 바깥 graphicsLayer로 회전·반전시킨다.
-private val CanvasAnimatedIcons = setOf("crop", "tilt")
+// flip은 가운데 세로 점선(기준선)을 고정한 채 좌우 꺾쇠만 기준선 중심으로 수평 반전시킨다.
+// rotate는 ImageVector(Lucide 원문)를 그대로 그리고 바깥 graphicsLayer로 회전시킨다.
+private val CanvasAnimatedIcons = setOf("crop", "tilt", "flip")
 
 @Composable
-private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color = Ink, strokeWidth: Float = 2f, cropConverge: Float = 0f, tiltDelta: Float = 0f) {
+private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color = Ink, strokeWidth: Float = 2f, cropConverge: Float = 0f, tiltDelta: Float = 0f, flipProgress: Float = 0f) {
     // 공식 Lucide SVG 원문을 ImageVector로 옮긴 아이콘은 원본 형태 그대로 그린다.
     // color는 Icon의 tint로, strokeWidth는 (이름, 굵기) 조합별 ImageVector로 반영한다.
-    // crop/tilt는 도형 좌표가 움직이는 애니메이션(cropConverge·tiltDelta)이 필요해 아래 Canvas 구현을 쓴다.
+    // crop/tilt/flip은 도형 좌표가 움직이는 애니메이션(cropConverge·tiltDelta·flipProgress)이 필요해
+    // 아래 Canvas 구현을 쓴다.
     val vector = remember(name, strokeWidth) {
         if (name in CanvasAnimatedIcons) null else LucideIcons.get(name, strokeWidth)
     }
@@ -4879,21 +4945,131 @@ private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color
                 }
                 line(2f,12f,22f,12f)
             }
+            "flip" -> {
+                // 공식 carets-to-axis-dashed-vertical. 가운데 세로 점선(기준선)은 고정하고,
+                // 좌우 꺾쇠만 기준선(12,12) 중심으로 수평 반전시킨다.
+                // progress 0 → 0.5 → 1 에서 scaleX = 1 → -1 → 1 이므로,
+                // 두 꺾쇠가 서로 반대편으로 미끄러져 자리를 바꿨다가 제자리로 돌아온다.
+                val paths = LUCIDE_SVG_PATHS.getValue("flip")
+                val mirror = flipMirrorScale(flipProgress)
+                val stroke = Stroke(width = strokeWidth, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+                fun pathOf(data: String): Path = PathParser().parsePathString(data).toPath()
+                withTransform({ scale(sx, sy, pivot = Offset.Zero) }) {
+                    // 기준선(세로 점선 4개)은 움직이지 않는다.
+                    paths.filter { it.startsWith("M12 ") }.forEach { drawPath(pathOf(it), color, style = stroke) }
+                    withTransform({ scale(mirror, 1f, pivot = Offset(12f, 12f)) }) {
+                        paths.filterNot { it.startsWith("M12 ") }.forEach { drawPath(pathOf(it), color, style = stroke) }
+                    }
+                }
+            }
         }
     }
 }
 
+/**
+ * 편집 미리보기.
+ *
+ * 지금 저장될 직사각형(editRect)을 화면에 고정해 두고 사진을 그 안에 맞춘다.
+ * 기울기가 적용되면 사진이 돌아가도 editRect 안에 빈 여백이 생기지 않도록 최소 배율
+ * ([tiltCoverScale])만큼 확대해 프레임을 가득 채우고, 잘릴 바깥 영역은 프레임 밖으로 뻗어 나간다.
+ * 이 배율은 [applyTransforms]가 저장할 때 남기는 중심 크롭과 같은 기하이므로,
+ * 화면의 프레임이 곧 저장 결과의 프레임이 된다.
+ */
 @Composable
-private fun CanvasGrid(modifier: Modifier = Modifier) {
-    androidx.compose.foundation.Canvas(modifier) {
-        val thirdW = size.width / 3f
-        val thirdH = size.height / 3f
-        val line = Color.White.copy(alpha = 0.55f)
-        for (i in 1..2) {
-            drawLine(line, androidx.compose.ui.geometry.Offset(thirdW * i, 0f), androidx.compose.ui.geometry.Offset(thirdW * i, size.height), 1.dp.toPx())
-            drawLine(line, androidx.compose.ui.geometry.Offset(0f, thirdH * i), androidx.compose.ui.geometry.Offset(size.width, thirdH * i), 1.dp.toPx())
+private fun EditorPreview(
+    bitmap: Bitmap,
+    state: EditState,
+    tiltToolActive: Boolean,
+    rotationCompensation: Float,
+    flipCompensation: Float,
+    modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(modifier.clipToBounds(), contentAlignment = Alignment.Center) {
+        val density = LocalDensity.current
+        val bitmapAspect = if (bitmap.height == 0) 1f else bitmap.width.toFloat() / bitmap.height.toFloat()
+        val targetAspect = state.cropRatio?.let { cropRatioValue(it) } ?: bitmapAspect
+        val viewport = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+        // 테두리(1.5dp)가 화면 가장자리에서 반만 잘리지 않도록 2dp만 안쪽에 둔다.
+        val editRect = editRectFor(viewport, targetAspect, inset = with(density) { 2.dp.toPx() })
+        val tilted = tiltToolActive || kotlin.math.abs(state.tiltDegrees) > 0.01f
+        val coverScale = if (tilted) tiltCoverScale(targetAspect, state.tiltDegrees) else 1f
+        val frameWidth = with(density) { editRect.width.toDp() }
+        val frameHeight = with(density) { editRect.height.toDp() }
+
+        // 사진 레이어. 기울기 도구에서는 회전한 사진의 바깥 부분이 프레임 밖으로 뻗고,
+        // 다른 도구에서 기울기가 적용된 상태에서는 프레임 밖을 잘라 저장될 결과 그대로 보여준다.
+        // (기울기가 없을 때는 프레임과 사진이 정확히 같으므로 자르지 않아 회전 애니메이션이 잘리지 않는다.)
+        val clipToFrame = !tiltToolActive && tilted
+        Box(
+            Modifier.size(frameWidth, frameHeight)
+                .then(if (clipToFrame) Modifier.clipToBounds() else Modifier),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                bitmap.asImageBitmap(),
+                null,
+                Modifier.fillMaxSize().graphicsLayer {
+                    rotationZ = state.tiltDegrees + rotationCompensation
+                    scaleX = coverScale * flipCompensation
+                    scaleY = coverScale
+                },
+                contentScale = ContentScale.Fit
+            )
+        }
+
+        // 사각형 편집 영역 오버레이: 바깥 디밍 + 흰 테두리 + 프레임 안쪽 3x3 격자
+        Canvas(Modifier.fillMaxSize()) {
+            val frame = Rect(editRect.left, editRect.top, editRect.right, editRect.bottom)
+            if (tiltToolActive) {
+                // 잘려 나갈 바깥 영역만 어둡게 덮는다.
+                val outside = Path().apply { addRect(Rect(0f, 0f, size.width, size.height)) }
+                val inside = Path().apply { addRect(frame) }
+                drawPath(Path.combine(PathOperation.Difference, outside, inside), Color.Black.copy(alpha = 0.55f))
+            }
+            // 3x3 가이드 그리드는 편집 영역 안쪽에만 그린다.
+            val gridLine = Color.White.copy(alpha = if (tiltToolActive) 0.7f else 0.55f)
+            for (i in 1..2) {
+                drawLine(gridLine, Offset(frame.left + frame.width * i / 3f, frame.top), Offset(frame.left + frame.width * i / 3f, frame.bottom), 1.dp.toPx())
+                drawLine(gridLine, Offset(frame.left, frame.top + frame.height * i / 3f), Offset(frame.right, frame.top + frame.height * i / 3f), 1.dp.toPx())
+            }
+            if (tiltToolActive) {
+                drawRect(Color.White, Offset(frame.left, frame.top), Size(frame.width, frame.height), style = Stroke(1.5.dp.toPx()))
+            }
         }
     }
+}
+
+/**
+ * 화면(viewport) 안에 해당 비율(aspect = 너비/높이)로 들어가는 가운데 정렬 직사각형.
+ * inset만큼 안쪽으로 넣어도 같은 비율을 유지한다.
+ */
+internal fun editRectFor(viewport: Size, aspect: Float, inset: Float = 0f): Rect {
+    val safeAspect = if (aspect.isFinite() && aspect > 0f) aspect else 1f
+    val availableW = (viewport.width - inset * 2f).coerceAtLeast(1f)
+    val availableH = (viewport.height - inset * 2f).coerceAtLeast(1f)
+    var width = availableW
+    var height = availableW / safeAspect
+    if (height > availableH) {
+        height = availableH
+        width = availableH * safeAspect
+    }
+    val left = (viewport.width - width) / 2f
+    val top = (viewport.height - height) / 2f
+    return Rect(left, top, left + width, top + height)
+}
+
+/**
+ * 편집 영역과 같은 비율의 사진을 degrees만큼 돌렸을 때, 편집 영역을 빈틈없이 채우는 최소 확대 배율.
+ * 회전한 사각형 안에 들어가는 가장 큰 중심 사각형의 비율이 1/이 배율이므로,
+ * [applyTransforms]의 기울기 저장 크롭(이진 탐색으로 찾는 최대 중심 사각형)과 기하가 일치한다.
+ */
+internal fun tiltCoverScale(aspect: Float, degrees: Float): Float {
+    if (kotlin.math.abs(degrees) < 0.01f) return 1f
+    val safeAspect = if (aspect.isFinite() && aspect > 0f) aspect else 1f
+    val radians = Math.toRadians(degrees.toDouble())
+    val cos = kotlin.math.abs(kotlin.math.cos(radians))
+    val sin = kotlin.math.abs(kotlin.math.sin(radians))
+    return (cos + sin * maxOf(safeAspect, 1f / safeAspect)).toFloat().coerceAtLeast(1f)
 }
 
 private fun decodeBitmap(context: android.content.Context, uri: Uri, maxDimension: Int): Bitmap? {

@@ -20,8 +20,11 @@ internal const val HOME_GALLERY_ROWS = 4
 /** 홈 카드에 보여줄 최대 사진 수(4열 × 4줄). */
 internal const val HOME_GALLERY_ITEM_COUNT = HOME_GALLERY_COLUMNS * HOME_GALLERY_ROWS
 
-/** 썸네일 사이 간격(dp). */
-internal const val HOME_GALLERY_GAP_DP = 5f
+/** 썸네일 사이 간격(dp). 벤토 그리드와 같은 1.5dp로 맞춘다. */
+internal const val HOME_GALLERY_GAP_DP = 1.5f
+
+/** 홈 카드 안쪽 사진 썸네일 모서리 곡률(dp). 앨범 미리보기 콜라주도 같은 값을 쓴다. */
+internal const val HOME_GALLERY_CORNER_RADIUS_DP = 3f
 
 /**
  * 홈 갤러리 카드에서 사진 한 칸의 정사각형 크기(dp).

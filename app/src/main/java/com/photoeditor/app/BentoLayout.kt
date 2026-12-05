@@ -1,6 +1,11 @@
 package com.photoeditor.app
 
 import androidx.compose.foundation.lazy.LazyListState
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  * 에디토리얼 벤토 그리드 계산.
@@ -291,6 +296,206 @@ internal fun bentoItemBounds(
     if (bands.isEmpty() || visibleBands.isEmpty() || density <= 0f) return emptyList()
     return visibleBands.flatMap { visible ->
         val band = bands.getOrNull(visible.index) ?: return@flatMap emptyList()
+        band.tiles.map { tile ->
+            DragItemBounds(
+                index = tile.index,
+                left = tile.xDp * density,
+                top = visible.topPx + tile.yDp * density,
+                width = tile.widthDp * density,
+                height = tile.heightDp * density
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 갤러리: 날짜별 벤토 그룹
+// ---------------------------------------------------------------------------
+
+/**
+ * 날짜가 바뀌는 지점 위에 두는 세로 여백(dp). 구분선은 쓰지 않는다.
+ * LazyColumn 항목 사이 간격([BENTO_GAP_DP])이 한 번 더 붙어 실제로는 약 19.5dp가 된다.
+ */
+internal const val GALLERY_DATE_SECTION_SPACING_DP = 18f
+
+/** 첫 날짜 그룹 위 여백(dp). 갤러리 헤더가 이미 아래 여백을 두므로 작게 둔다. */
+internal const val GALLERY_DATE_FIRST_SPACING_DP = 2f
+
+/** 날짜 라벨과 그 날짜의 벤토 그리드 사이 간격(dp). */
+internal const val GALLERY_DATE_LABEL_GAP_DP = 6f
+
+/**
+ * 같은 날짜(하루)의 사진 묶음. [startIndex]는 갤러리 전체 사진 목록에서의 시작 위치다.
+ *
+ * @param dateKey 날짜 키(연·일). 날짜를 알 수 없으면 0
+ * @param label 화면에 쓰는 날짜 라벨(예: "2026.11.28", 날짜가 없으면 "날짜 없음")
+ * @param startIndex 전체 목록에서의 첫 사진 index
+ * @param count 이 날짜의 사진 수
+ */
+internal data class GalleryDateSection(
+    val dateKey: Int,
+    val label: String,
+    val startIndex: Int,
+    val count: Int
+) {
+    val endIndexExclusive: Int get() = startIndex + count
+
+    operator fun contains(index: Int): Boolean = index in startIndex until endIndexExclusive
+}
+
+/** 사진 시각(ms)을 연·일 단위 키로 바꾼다. 같은 날이면 같은 키다. */
+internal fun galleryDateKey(date: Long, timeZone: TimeZone = TimeZone.getDefault()): Int {
+    if (date <= 0L) return 0
+    val calendar = Calendar.getInstance(timeZone).apply { timeInMillis = date }
+    return calendar.get(Calendar.YEAR) * 1000 + calendar.get(Calendar.DAY_OF_YEAR)
+}
+
+/** 화면에 쓰는 날짜 라벨(예: "2026.11.28"). 날짜가 없으면 "날짜 없음". */
+internal fun galleryDateLabel(date: Long, timeZone: TimeZone = TimeZone.getDefault()): String {
+    if (date <= 0L) return "날짜 없음"
+    return SimpleDateFormat("yyyy.MM.dd", Locale.getDefault())
+        .apply { this.timeZone = timeZone }
+        .format(Date(date))
+}
+
+/**
+ * 사진 시각 목록을 같은 날짜끼리 끊어 날짜 그룹으로 만든다.
+ *
+ * 사진 순서는 그대로 두고(최신순 정렬 유지) 연속한 같은 날짜만 묶는다. 날짜가 다시 나타나면
+ * 별도 그룹으로 둔다. 사진이 날짜순으로 정렬돼 있으면 그룹 순서도 날짜 순서가 된다.
+ */
+internal fun galleryDateSections(
+    dates: List<Long>,
+    timeZone: TimeZone = TimeZone.getDefault()
+): List<GalleryDateSection> {
+    if (dates.isEmpty()) return emptyList()
+    val sections = mutableListOf<GalleryDateSection>()
+    var sectionStart = 0
+    var sectionKey = galleryDateKey(dates[0], timeZone)
+    for (index in 1 until dates.size) {
+        val key = galleryDateKey(dates[index], timeZone)
+        if (key == sectionKey) continue
+        sections += GalleryDateSection(
+            dateKey = sectionKey,
+            label = galleryDateLabel(dates[sectionStart], timeZone),
+            startIndex = sectionStart,
+            count = index - sectionStart
+        )
+        sectionStart = index
+        sectionKey = key
+    }
+    sections += GalleryDateSection(
+        dateKey = sectionKey,
+        label = galleryDateLabel(dates[sectionStart], timeZone),
+        startIndex = sectionStart,
+        count = dates.size - sectionStart
+    )
+    return sections
+}
+
+/** 갤러리 LazyColumn 한 줄. 날짜 라벨 줄과 벤토 밴드 줄이 번갈아 놓인다. */
+internal sealed interface GalleryBentoRow {
+    /** LazyColumn 항목 순서(= 화면 위치 hit-test가 쓰는 번호). */
+    val itemIndex: Int
+
+    /** 이 줄이 속한 날짜 그룹 번호. */
+    val sectionIndex: Int
+}
+
+/** 날짜가 바뀌는 지점에 놓는 라벨 줄. */
+internal data class GalleryDateHeaderRow(
+    override val itemIndex: Int,
+    override val sectionIndex: Int,
+    val label: String
+) : GalleryBentoRow {
+    val isFirst: Boolean get() = sectionIndex == 0
+}
+
+/** 한 날짜 그룹의 벤토 밴드 한 줄. 밴드 안 칸의 index는 갤러리 전체 사진 index다. */
+internal data class GalleryBandRow(
+    override val itemIndex: Int,
+    override val sectionIndex: Int,
+    val band: BentoBand
+) : GalleryBentoRow
+
+/**
+ * 날짜 그룹별로 나눈 갤러리 배치.
+ *
+ * @param sections 날짜 그룹 목록
+ * @param rows LazyColumn 항목 순서(날짜 라벨 + 밴드)
+ * @param bands 모든 그룹의 밴드를 이어 붙인 목록(칸 index는 전체 사진 index)
+ */
+internal data class GalleryBentoPlan(
+    val sections: List<GalleryDateSection>,
+    val rows: List<GalleryBentoRow>,
+    val bands: List<BentoBand>
+)
+
+/**
+ * 사진 날짜와 비율로 날짜별 벤토 그리드 배치를 만든다.
+ *
+ * - 같은 날짜 사진끼리만 한 벤토 그리드가 된다(다른 날짜 사진이 같은 밴드에 섞이지 않는다).
+ * - 각 그룹은 그 날짜의 첫 사진을 2열×2행 큰 컷으로 시작한다.
+ * - 그룹마다 날짜 라벨 줄을 앞에 둔다(첫 그룹도 포함, 구분선 없음).
+ * - 칸의 index는 그룹 안 순번이 아니라 갤러리 전체 사진 순번이라 드래그 연속 선택이 이어진다.
+ *
+ * @param dates 사진 순서대로의 시각(ms)
+ * @param aspects 사진 순서대로의 가로/세로 비율([bentoAspect])
+ * @param widthDp 그리드가 쓸 수 있는 폭
+ */
+internal fun planGalleryBento(
+    dates: List<Long>,
+    aspects: List<Float>,
+    widthDp: Float,
+    gapDp: Float = BENTO_GAP_DP,
+    timeZone: TimeZone = TimeZone.getDefault()
+): GalleryBentoPlan {
+    val count = minOf(dates.size, aspects.size)
+    if (count == 0 || widthDp <= 0f) return GalleryBentoPlan(emptyList(), emptyList(), emptyList())
+    val sections = galleryDateSections(dates.take(count), timeZone)
+    val rows = mutableListOf<GalleryBentoRow>()
+    val allBands = mutableListOf<BentoBand>()
+    sections.forEachIndexed { sectionIndex, section ->
+        rows += GalleryDateHeaderRow(
+            itemIndex = rows.size,
+            sectionIndex = sectionIndex,
+            label = section.label
+        )
+        val sectionAspects = aspects.subList(section.startIndex, section.endIndexExclusive)
+        val sectionBands = planBentoBands(sectionAspects, widthDp, gapDp)
+        sectionBands.forEach { localBand ->
+            // 그룹 안 index를 전체 사진 index로 옮긴다(선택 번호·hit-test가 전체 기준).
+            val band = localBand.copy(
+                tiles = localBand.tiles.map { tile ->
+                    tile.copy(index = tile.index + section.startIndex)
+                }
+            )
+            allBands += band
+            rows += GalleryBandRow(
+                itemIndex = rows.size,
+                sectionIndex = sectionIndex,
+                band = band
+            )
+        }
+    }
+    return GalleryBentoPlan(sections, rows, allBands)
+}
+
+/**
+ * 날짜별 갤러리에서 손가락 좌표를 사진 번호로 바꾸기 위한 칸 경계(px).
+ *
+ * LazyColumn 항목 번호에는 날짜 라벨 줄이 섞여 있으므로, 화면에 보이는 항목 번호를 배치의
+ * 줄 번호로 그대로 풀어 밴드만 골라 낸다. 날짜 라벨 위에 손가락이 있으면 아무 칸도 잡히지 않는다.
+ */
+internal fun galleryBentoItemBounds(
+    plan: GalleryBentoPlan,
+    visibleItems: List<BentoVisibleBand>,
+    density: Float
+): List<DragItemBounds> {
+    if (plan.rows.isEmpty() || visibleItems.isEmpty() || density <= 0f) return emptyList()
+    return visibleItems.flatMap { visible ->
+        val band = (plan.rows.getOrNull(visible.index) as? GalleryBandRow)?.band
+            ?: return@flatMap emptyList()
         band.tiles.map { tile ->
             DragItemBounds(
                 index = tile.index,

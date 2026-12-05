@@ -2328,7 +2328,6 @@ private fun PhotoEditorApp() {
                             ) {
                                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text("갤러리 사진 보기", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                                    Text("선택한 폴더의 사진을 확인하고 편집하세요.", color = Muted, fontSize = 13.sp)
                                     if (loading) {
                                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                             CircularProgressIndicator(color = Accent)
@@ -2353,7 +2352,11 @@ private fun PhotoEditorApp() {
                                                         horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally)
                                                     ) {
                                                         rowPhotos.forEach { photo ->
-                                                            AlbumCoverImage(photo, Modifier.size(cell))
+                                                            AlbumCoverImage(
+                                                                photo,
+                                                                Modifier.size(cell),
+                                                                cornerRadiusDp = HOME_GALLERY_CORNER_RADIUS_DP
+                                                            )
                                                         }
                                                     }
                                                 }
@@ -2372,7 +2375,6 @@ private fun PhotoEditorApp() {
                                 ) {
                                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text("편집한 사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                        Text("${editedPhotos.size}장", color = Muted, fontSize = 11.sp)
                                         AlbumPreviewRow(editAlbums, Modifier.weight(1f).fillMaxWidth())
                                     }
                                 }
@@ -2385,7 +2387,6 @@ private fun PhotoEditorApp() {
                                 ) {
                                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text("업로드용 사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                        Text("${uploadPhotos.size}장", color = Muted, fontSize = 11.sp)
                                         AlbumPreviewRow(uploadAlbums, Modifier.weight(1f).fillMaxWidth())
                                     }
                                 }
@@ -2431,7 +2432,9 @@ private fun PhotoEditorApp() {
                             BoxWithConstraints(Modifier.fillMaxSize()) {
                                 val gridWidthDp = maxWidth.value
                                 val galleryPlan = remember(visibleGalleryPhotos, gridWidthDp) {
-                                    planBentoBands(
+                                    // 같은 날짜 사진끼리만 벤토 그리드로 묶고, 날짜마다 라벨을 둔다.
+                                    planGalleryBento(
+                                        visibleGalleryPhotos.map { it.date },
                                         visibleGalleryPhotos.map { bentoAspect(it.width, it.height) },
                                         gridWidthDp
                                     )
@@ -2469,10 +2472,10 @@ private fun PhotoEditorApp() {
                                         selected.clear()
                                         selected.addAll(next)
                                     }
-                                    // 고정 열 수식 대신 벤토 칸의 실제 경계로 히트 테스트한다.
+                                    // 날짜 라벨 줄이 사이에 껴 있어도 배치의 밴드만 골라 실제 칸 경계로 히트 테스트한다.
                                     galleryDrag.indexAt = { position ->
                                         dragIndexAt(
-                                            bentoItemBounds(
+                                            galleryBentoItemBounds(
                                                 galleryPlan,
                                                 galleryListState.visibleBentoBands(),
                                                 density.density
@@ -2487,7 +2490,7 @@ private fun PhotoEditorApp() {
                                         bottomInsetPx = { 0f },
                                         scrollBy = { dy -> galleryListState.scrollBy(dy) }
                                     )
-                                    BentoPhotoGrid(
+                                    GalleryBentoGrid(
                                         photos = visibleGalleryPhotos,
                                         plan = galleryPlan,
                                         bandState = galleryListState,
@@ -3973,24 +3976,19 @@ private fun TrashPhotoCard(
     }
 }
 
-private fun decodeTrashPreview(context: android.content.Context, uri: Uri, maxDimension: Int): Bitmap? {
-    return decodeBitmap(context, uri, maxDimension) ?: runCatching {
-        context.contentResolver.loadThumbnail(uri, android.util.Size(maxDimension, maxDimension), null)
-    }.getOrNull()
-}
-
 @Composable
 private fun TrashPreviewImage(
     photo: TrashPhotoEntry?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop
 ) {
-    val context = LocalContext.current
-    var bitmap by remember(photo?.uri) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(photo?.uri) {
-        bitmap = photo?.let { withContext(Dispatchers.IO) { decodeTrashPreview(context, it.uri, 420) } }
-    }
-    Box(modifier.clip(RoundedCornerShape(8.dp)).background(LineWarm)) {
+    // 휴지통 썸네일도 같은 캐시·디코딩 파이프라인을 쓴다.
+    var targetPx by remember(photo?.uri) { mutableIntStateOf(0) }
+    val bitmap = rememberPhotoThumbnail(photo?.uri, targetPx)
+    Box(
+        modifier.clip(RoundedCornerShape(8.dp)).background(LineWarm)
+            .onSizeChanged { targetPx = maxOf(it.width, it.height) }
+    ) {
         bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = contentScale) }
     }
 }
@@ -4027,15 +4025,36 @@ private fun TrashSelectionCheck(
 }
 
 @Composable
-private fun AlbumCoverImage(photo: PhotoEntry?, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    var bitmap by remember(photo?.uri) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(photo?.uri) {
-        bitmap = if (photo == null) null else withContext(Dispatchers.IO) { decodeBitmap(context, photo.uri, 420) }
-    }
-    Box(modifier.clip(RoundedCornerShape(8.dp)).background(LineWarm), contentAlignment = Alignment.Center) {
+private fun AlbumCoverImage(
+    photo: PhotoEntry?,
+    modifier: Modifier = Modifier,
+    cornerRadiusDp: Float = 8f
+) {
+    // 칸의 실제 픽셀 크기를 재서 그 크기에 맞는 썸네일만 읽는다(원본 해상도 디코딩 방지).
+    var targetPx by remember(photo?.uri) { mutableIntStateOf(0) }
+    val bitmap = rememberPhotoThumbnail(photo?.uri, targetPx)
+    Box(
+        modifier.clip(RoundedCornerShape(cornerRadiusDp.dp)).background(LineWarm)
+            .onSizeChanged { targetPx = maxOf(it.width, it.height) },
+        contentAlignment = Alignment.Center
+    ) {
         bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
     }
+}
+
+/**
+ * 캐시를 먼저 보고, 없으면 [ThumbnailLoader]로 읽어 오는 사진 썸네일 상태.
+ * 스크롤로 다시 나타난 칸은 캐시에서 즉시 그려지고, 처음 보는 칸만 로딩 표시를 거친다.
+ */
+@Composable
+private fun rememberPhotoThumbnail(uri: Uri?, targetPx: Int): Bitmap? {
+    val context = LocalContext.current
+    val bucket = if (targetPx > 0) ThumbnailLoader.bucketSize(targetPx) else 0
+    var bitmap by remember(uri, bucket) { mutableStateOf(ThumbnailLoader.cached(uri, bucket)) }
+    LaunchedEffect(uri, bucket) {
+        bitmap = if (uri == null || bucket <= 0) null else ThumbnailLoader.load(context, uri, bucket)
+    }
+    return bitmap
 }
 
 @Composable
@@ -4047,9 +4066,9 @@ private fun AlbumPreviewRow(albums: List<PhotoAlbum>, modifier: Modifier = Modif
         }
         return
     }
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(HOME_GALLERY_GAP_DP.dp)) {
         BentoPreviewTile(previews.getOrNull(0), Modifier.weight(1.6f).fillMaxHeight())
-        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(HOME_GALLERY_GAP_DP.dp)) {
             BentoPreviewTile(previews.getOrNull(1), Modifier.weight(1f).fillMaxWidth())
             BentoPreviewTile(previews.getOrNull(2), Modifier.weight(1f).fillMaxWidth())
         }
@@ -4058,9 +4077,13 @@ private fun AlbumPreviewRow(albums: List<PhotoAlbum>, modifier: Modifier = Modif
 
 @Composable
 private fun BentoPreviewTile(album: PhotoAlbum?, modifier: Modifier = Modifier) {
-    Box(modifier.clip(RoundedCornerShape(14.dp)).background(LineWarm)) {
+    Box(modifier.clip(RoundedCornerShape(HOME_GALLERY_CORNER_RADIUS_DP.dp)).background(LineWarm)) {
         if (album != null) {
-            AlbumCoverImage(album.photos.firstOrNull(), Modifier.matchParentSize())
+            AlbumCoverImage(
+                album.photos.firstOrNull(),
+                Modifier.matchParentSize(),
+                cornerRadiusDp = HOME_GALLERY_CORNER_RADIUS_DP
+            )
             Text(album.name, modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
                 .background(Color.Black.copy(alpha = 0.5f)).padding(horizontal = 4.dp, vertical = 2.dp),
                 color = Color.White, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -4171,24 +4194,92 @@ private fun BentoPhotoGrid(
     ) {
         items(plan.size, key = { plan[it].tiles.first().index }) { bandIndex ->
             val band = plan[bandIndex]
-            // 밴드 안 칸은 4열 × 1~2행을 나눠 가지므로, 배치도(plan)의 좌표 그대로 놓는다.
-            Box(Modifier.fillMaxWidth().height(band.heightDp.dp).clipToBounds()) {
-                band.tiles.forEach { tile ->
-                    val photo = photos.getOrNull(tile.index) ?: return@forEach
-                    val number = selected.indexOf(photo.uri) + 1
-                    BentoPhotoTile(
-                        photo = photo,
-                        selectedNumber = number.takeIf { it > 0 },
-                        decodeSizePx = if (tile.span >= 2) 720 else 420,
-                        modifier = Modifier
-                            .offset(x = tile.xDp.dp, y = tile.yDp.dp)
-                            .width(tile.widthDp.dp)
-                            .height(tile.heightDp.dp)
-                    ) { onPhotoTap(tile.index) }
-                }
+            BentoBandContent(band, photos, selected, onPhotoTap)
+        }
+    }
+}
+
+/**
+ * 날짜별로 나눈 갤러리 벤토 그리드.
+ *
+ * 같은 날짜 사진은 한 벤토 그리드로 묶이고, 날짜가 바뀌는 곳마다 구분선 없이 여백과 작은 날짜
+ * 라벨을 둔다. 라벨 줄도 LazyColumn 항목이라, 칸 위치 hit-test는 배치의 줄 번호로 푼다.
+ */
+@Composable
+private fun GalleryBentoGrid(
+    photos: List<PhotoEntry>,
+    plan: GalleryBentoPlan,
+    bandState: LazyListState,
+    selected: List<Uri>,
+    onPhotoTap: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(
+        state = bandState,
+        modifier = modifier.clipToBounds(),
+        verticalArrangement = Arrangement.spacedBy(BENTO_GAP_DP.dp),
+        contentPadding = PaddingValues(bottom = 16.dp)
+    ) {
+        // 항목 순서가 [GalleryBentoPlan.rows]와 같아야 hit-test가 정확하다.
+        items(plan.rows.size, key = { plan.rows[it].itemIndex }) { rowIndex ->
+            when (val row = plan.rows[rowIndex]) {
+                is GalleryDateHeaderRow -> GalleryDateHeader(row)
+                is GalleryBandRow -> BentoBandContent(row.band, photos, selected, onPhotoTap)
             }
         }
     }
+}
+
+/** 날짜가 바뀌는 지점의 작은 올리브 그레이 라벨. 구분선은 두지 않는다. */
+@Composable
+private fun GalleryDateHeader(row: GalleryDateHeaderRow) {
+    Column(
+        Modifier.fillMaxWidth().padding(
+            top = (if (row.isFirst) GALLERY_DATE_FIRST_SPACING_DP else GALLERY_DATE_SECTION_SPACING_DP).dp,
+            bottom = GALLERY_DATE_LABEL_GAP_DP.dp
+        )
+    ) {
+        Text(
+            row.label,
+            color = Muted,
+            fontSize = 12.sp,
+            lineHeight = 15.sp,
+            letterSpacing = 0.3.sp,
+            fontWeight = FontWeight.Normal
+        )
+    }
+}
+
+/** 밴드 한 줄: 배치도(plan)의 좌표 그대로 칸을 놓는다. */
+@Composable
+private fun BentoBandContent(
+    band: BentoBand,
+    photos: List<PhotoEntry>,
+    selected: List<Uri>,
+    onPhotoTap: (Int) -> Unit
+) {
+    Box(Modifier.fillMaxWidth().height(band.heightDp.dp).clipToBounds()) {
+        band.tiles.forEach { tile ->
+            val photo = photos.getOrNull(tile.index) ?: return@forEach
+            val number = selected.indexOf(photo.uri) + 1
+            BentoPhotoTile(
+                photo = photo,
+                selectedNumber = number.takeIf { it > 0 },
+                targetPx = bentoTileTargetPx(tile.widthDp, tile.heightDp),
+                modifier = Modifier
+                    .offset(x = tile.xDp.dp, y = tile.yDp.dp)
+                    .width(tile.widthDp.dp)
+                    .height(tile.heightDp.dp)
+            ) { onPhotoTap(tile.index) }
+        }
+    }
+}
+
+/** 칸이 실제로 차지하는 픽셀 크기(긴 변). 그 크기에 맞는 썸네일만 읽는다. */
+@Composable
+private fun bentoTileTargetPx(widthDp: Float, heightDp: Float): Int {
+    val density = LocalDensity.current
+    return with(density) { maxOf(widthDp, heightDp).dp.toPx() }.roundToInt()
 }
 
 /**
@@ -4199,15 +4290,11 @@ private fun BentoPhotoGrid(
 private fun BentoPhotoTile(
     photo: PhotoEntry,
     selectedNumber: Int?,
-    decodeSizePx: Int,
+    targetPx: Int,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val context = LocalContext.current
-    var bitmap by remember(photo.uri, decodeSizePx) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(photo.uri, decodeSizePx) {
-        bitmap = withContext(Dispatchers.IO) { decodeBitmap(context, photo.uri, decodeSizePx) }
-    }
+    val bitmap = rememberPhotoThumbnail(photo.uri, targetPx)
     Box(
         modifier
             .clip(RoundedCornerShape(BENTO_CORNER_RADIUS_DP.dp))

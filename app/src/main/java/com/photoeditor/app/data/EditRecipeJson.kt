@@ -10,9 +10,12 @@ import com.photoeditor.app.EditState
  * 나중에 같은 원본을 다시 열어 그대로 재편집할 수 있게 한다(재편집 UI는 다음 단계).
  *
  * - 키 순서는 항상 같다: rotation, flipX, flipY, tiltDegrees, cropRatio, cropCircle,
- *   cropX, cropY, cropScale, cropContentScale, cropRectLeft, cropRectTop, cropRectRight, cropRectBottom
+ *   cropX, cropY, cropScale, cropContentScale, cropRectLeft, cropRectTop, cropRectRight, cropRectBottom,
+ *   photoScale, photoX, photoY
  * - 자르기 박스(cropRect*)는 갤럭시식 핸들 자르기의 정규화 박스다. 네 값이 모두 있을 때만 복원하고,
  *   예전 기록처럼 없으면 null로 두어 기존 중앙 프레임 식(cropX/cropY/cropScale)으로 읽는다.
+ * - 사진 확대·이동(photoScale/photoX/photoY)은 통합 편집 화면의 핀치 줌·두 손가락 드래그다.
+ *   예전 기록에는 없으므로 없으면 배율 1·이동 0으로 읽는다.
  * - 값이 없거나 깨진 JSON이면 `null`을 돌려주고, 부르는 쪽이 기본 [EditState]로 처리한다.
  * - Android 프레임워크(org.json)에 기대지 않고 순수 Kotlin으로 읽고 써서
  *   JVM 단위 테스트에서 그대로 검증할 수 있게 했다.
@@ -33,6 +36,9 @@ internal object EditRecipeJson {
     const val KEY_CROP_RECT_TOP = "cropRectTop"
     const val KEY_CROP_RECT_RIGHT = "cropRectRight"
     const val KEY_CROP_RECT_BOTTOM = "cropRectBottom"
+    const val KEY_PHOTO_SCALE = "photoScale"
+    const val KEY_PHOTO_X = "photoX"
+    const val KEY_PHOTO_Y = "photoY"
 
     fun encode(state: EditState): String = buildString {
         append('{')
@@ -64,6 +70,12 @@ internal object EditRecipeJson {
         appendField(KEY_CROP_RECT_RIGHT, rect?.let { number(it.right) } ?: "null")
         append(',')
         appendField(KEY_CROP_RECT_BOTTOM, rect?.let { number(it.bottom) } ?: "null")
+        append(',')
+        appendField(KEY_PHOTO_SCALE, number(state.photoScale))
+        append(',')
+        appendField(KEY_PHOTO_X, number(state.photoX))
+        append(',')
+        appendField(KEY_PHOTO_Y, number(state.photoY))
         append('}')
     }
 
@@ -95,7 +107,10 @@ internal object EditRecipeJson {
                     val rect = CropRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
                     if (rect.isValid) rect else null
                 } else null
-            }
+            },
+            photoScale = (values[KEY_PHOTO_SCALE] as? Double)?.toFloat() ?: defaults.photoScale,
+            photoX = (values[KEY_PHOTO_X] as? Double)?.toFloat() ?: defaults.photoX,
+            photoY = (values[KEY_PHOTO_Y] as? Double)?.toFloat() ?: defaults.photoY
         )
     }
 

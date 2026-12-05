@@ -416,9 +416,11 @@ internal fun editorPreviewAspect(state: EditState, bitmapAspect: Float): Float {
 /**
  * 비율 칩을 눌렀을 때의 편집 상태.
  *
- * - 비율이 있으면: 기존 박스가 있으면 중심·넓이를 유지한 채 모양만 바꾸고, 없으면 사진에
- *   꽉 차는 기본 박스를 만든다.
+ * - [CROP_RATIO_ORIGINAL]("원본"): 사진 원래 비율 그대로, 박스는 사진 전체.
  * - 자유("자유")이거나 비율이 없으면: 박스는 사진 전체(또는 기존 박스)를 그대로 쓴다.
+ * - 고정 비율이면: 기존 박스가 있으면 중심·넓이를 유지한 채 모양만 바꾸고, 없으면 사진에
+ *   꽉 차는 기본 박스를 만든다.
+ * - 원형이면 1:1 박스를 원형 마스크로 쓴다.
  */
 internal fun cropStateForRatio(
     state: EditState,
@@ -426,20 +428,203 @@ internal fun cropStateForRatio(
     cropCircle: Boolean,
     photoAspect: Float
 ): EditState {
-    val ratio = ratioLabel?.let { cropRatioOrNull(it) }
-    val current = state.cropRect
+    val label = if (cropCircle) ratioLabel ?: "1:1" else ratioLabel
+    val ratio = cropLockRatio(label, photoAspect)
+    val current = state.cropRect?.takeIf { it.isValid }?.let { clampCropRect(it) }
     val rect = when {
+        label == null || label == CROP_RATIO_ORIGINAL -> CropRect.FULL
         ratio == null -> current ?: CropRect.FULL
         current == null -> cropRectFittedToRatio(photoAspect, ratio)
         else -> recropRectToRatio(current, ratio, photoAspect)
     }
     return state.copy(
-        cropRatio = ratioLabel,
+        cropRatio = label,
         cropCircle = cropCircle,
         cropRect = clampCropRect(rect),
         cropX = 0f,
         cropY = 0f,
         cropScale = 1f,
         cropContentScale = 1f
+    ).withPhotoView(clampPhotoView(clampCropRect(rect), state.photoView))
+}
+
+// ---------------------------------------------------------------------------------------------
+// 통합 편집 캔버스: 크롭 박스 + 사진 확대(핀치 줌)·이동(두 손가락 드래그)
+//
+// 사진 좌표계는 기준 사진(기울기를 구운 사진, 없으면 회전·반전만 적용한 사진)의 정규화 좌표다.
+// [CropRect]는 이 좌표계의 창이고, 사진 확대·이동은 그 창 아래에서 사진만 움직인다.
+// 화면은 이 값들을 그대로 그리므로, 화면에 밝게 보이는 창과 [applyTransforms]가 저장하는
+// 픽셀 창이 같은 식에서 나온다.
+// ---------------------------------------------------------------------------------------------
+
+/** 사진 확대 최대 배율. */
+internal const val PHOTO_MAX_SCALE = 8f
+
+/** 사진 원래 비율을 쓰는 비율 라벨. */
+internal const val CROP_RATIO_ORIGINAL = "원본"
+
+/** 자유롭게 조절하는 비율 라벨. */
+internal const val CROP_RATIO_FREE = "자유"
+
+/**
+ * 비율 라벨에 걸린 고정 비율(픽셀 너비/높이). null이면 자유.
+ * "원본"은 사진마다 다르므로 [photoAspect]를 쓴다.
+ */
+internal fun cropLockRatio(label: String?, photoAspect: Float): Float? = when (label) {
+    null, CROP_RATIO_FREE, "자유형" -> null
+    CROP_RATIO_ORIGINAL -> if (photoAspect.isFinite() && photoAspect > 0f) photoAspect else 1f
+    else -> cropRatioOrNull(label)
+}
+
+/** 사진 확대·이동. 값은 기준 사진 좌표계의 정규화 값이다. */
+internal data class PhotoView(val scale: Float = 1f, val panX: Float = 0f, val panY: Float = 0f)
+
+internal val EditState.photoView: PhotoView get() = PhotoView(photoScale, photoX, photoY)
+
+internal fun EditState.withPhotoView(view: PhotoView): EditState =
+    copy(photoScale = view.scale, photoX = view.panX, photoY = view.panY)
+
+/**
+ * 화면에 그릴 크롭 박스. 저장된 박스가 없으면 비율에 맞는 기본 박스(비율도 없으면 사진 전체)를 쓴다.
+ * 예전 기록처럼 박스 없이 비율만 있는 상태도 화면에서는 그 비율의 박스로 보여야 한다.
+ */
+internal fun effectiveCropRect(state: EditState, photoAspect: Float): CropRect {
+    state.cropRect?.let { if (it.isValid) return clampCropRect(it) }
+    val ratio = cropLockRatio(state.cropRatio, photoAspect) ?: return CropRect.FULL
+    return cropFittedOrFull(photoAspect, ratio)
+}
+
+private fun cropFittedOrFull(photoAspect: Float, ratio: Float): CropRect {
+    val fitted = cropRectFittedToRatio(photoAspect, ratio)
+    return if (fitted.isValid) fitted else CropRect.FULL
+}
+
+/**
+ * 사진 확대·이동을 사진과 박스 안으로 가둔다.
+ *
+ * 사진은 항상 박스를 빈틈없이 채워야 하므로(빈 여백 금지) 확대 배율은 1 이상이고,
+ * 이동은 박스가 사진 밖을 보지 않는 범위에서만 허용한다.
+ * 박스 왼쪽 가장자리에 사진의 u가 오려면 pan = left - 0.5 + 0.5*scale 이하여야 하고,
+ * 오른쪽 가장자리에는 pan = right - 0.5 - 0.5*scale 이상이어야 한다.
+ */
+internal fun clampPhotoView(rect: CropRect, view: PhotoView): PhotoView {
+    val scale = if (view.scale.isFinite()) view.scale.coerceIn(1f, PHOTO_MAX_SCALE) else 1f
+    val safe = clampCropRect(rect)
+    val minX = safe.right - 0.5f - 0.5f * scale
+    val maxX = safe.left - 0.5f + 0.5f * scale
+    val minY = safe.bottom - 0.5f - 0.5f * scale
+    val maxY = safe.top - 0.5f + 0.5f * scale
+    val panX = if (view.panX.isFinite()) view.panX else 0f
+    val panY = if (view.panY.isFinite()) view.panY else 0f
+    return PhotoView(scale, safeRange(panX, minX, maxX), safeRange(panY, minY, maxY))
+}
+
+/** 두 손가락 드래그: 박스는 그대로 두고 사진을 민다. */
+internal fun panPhotoView(rect: CropRect, view: PhotoView, dx: Float, dy: Float): PhotoView =
+    clampPhotoView(rect, view.copy(panX = view.panX + dx, panY = view.panY + dy))
+
+/**
+ * 핀치 줌: [focalX],[focalY](기준 사진 정규화 좌표) 아래의 사진 지점이 손가락 아래에 그대로 남도록
+ * 확대한다. 그래야 확대할 때 사진이 손가락에서 미끄러지지 않는다.
+ */
+internal fun zoomPhotoView(
+    rect: CropRect,
+    view: PhotoView,
+    targetScale: Float,
+    focalX: Float,
+    focalY: Float
+): PhotoView {
+    val current = clampPhotoView(rect, view)
+    val from = current.scale
+    val to = if (targetScale.isFinite()) targetScale.coerceIn(1f, PHOTO_MAX_SCALE) else from
+    if (abs(to - from) < 0.0005f) return current
+    val fx = if (focalX.isFinite()) focalX else 0.5f
+    val fy = if (focalY.isFinite()) focalY else 0.5f
+    val ratio = to / from
+    val panX = current.panX + (fx - 0.5f - current.panX) * (1f - ratio)
+    val panY = current.panY + (fy - 0.5f - current.panY) * (1f - ratio)
+    return clampPhotoView(rect, PhotoView(to, panX, panY))
+}
+
+/** 화면(확대 전) 좌표 [d]가 확대·이동한 사진에서 가리키는 기준 사진 좌표. */
+internal fun basePointForScreenPoint(d: Float, pan: Float, scale: Float): Float {
+    val s = if (scale.isFinite() && scale > 0f) scale else 1f
+    return 0.5f + (d - 0.5f - pan) / s
+}
+
+/**
+ * 사진 확대·이동까지 반영한 뒤, 크롭 박스가 저장에서 남기는 기준 사진 픽셀 창.
+ *
+ * 화면에 밝게 보이는 박스 안쪽과 [applyTransforms]가 잘라 내는 영역이 같은 값에서 나온다.
+ */
+internal fun cropWindowForPhotoRect(
+    rect: CropRect,
+    imageWidth: Int,
+    imageHeight: Int,
+    view: PhotoView
+): CropPixelWindow {
+    val w = imageWidth.coerceAtLeast(1)
+    val h = imageHeight.coerceAtLeast(1)
+    val scale = if (view.scale.isFinite()) view.scale.coerceIn(1f, PHOTO_MAX_SCALE) else 1f
+    val safe = clampCropRect(rect)
+    val left = basePointForScreenPoint(safe.left, view.panX, scale).coerceIn(0f, 1f)
+    val top = basePointForScreenPoint(safe.top, view.panY, scale).coerceIn(0f, 1f)
+    val right = basePointForScreenPoint(safe.right, view.panX, scale).coerceIn(0f, 1f)
+    val bottom = basePointForScreenPoint(safe.bottom, view.panY, scale).coerceIn(0f, 1f)
+    val leftPx = (left * w).roundToInt().coerceIn(0, w - 1)
+    val topPx = (top * h).roundToInt().coerceIn(0, h - 1)
+    val rightPx = (right * w).roundToInt().coerceIn(leftPx + 1, w)
+    val bottomPx = (bottom * h).roundToInt().coerceIn(topPx + 1, h)
+    return CropPixelWindow(leftPx, topPx, rightPx - leftPx, bottomPx - topPx)
+}
+
+/** 사진을 반시계 90° 돌렸을 때 박스도 함께 돈다(정규화 좌표 x' = y, y' = 1 - x). */
+internal fun rotateCropRectCounterClockwise(rect: CropRect): CropRect =
+    CropRect(rect.top, 1f - rect.right, rect.bottom, 1f - rect.left)
+
+/** 사진을 좌우 반전했을 때 박스도 함께 뒤집힌다. */
+internal fun flipCropRectHorizontally(rect: CropRect): CropRect =
+    CropRect(1f - rect.right, rect.top, 1f - rect.left, rect.bottom)
+
+internal fun rotatePhotoViewCounterClockwise(view: PhotoView): PhotoView =
+    PhotoView(view.scale, view.panY, -view.panX)
+
+internal fun flipPhotoViewHorizontally(view: PhotoView): PhotoView =
+    PhotoView(view.scale, -view.panX, view.panY)
+
+/**
+ * 회전 버튼: 사진을 반시계 90° 돌리고 박스·확대·이동도 함께 돌린다.
+ * 고정 비율이 걸려 있으면 회전 뒤 사진 비율에서 같은 비율의 모양을 유지한다.
+ */
+internal fun stateAfterRotate(state: EditState, photoAspect: Float): EditState {
+    val aspect = if (photoAspect.isFinite() && photoAspect > 0f) photoAspect else 1f
+    val nextAspect = 1f / aspect
+    val view = rotatePhotoViewCounterClockwise(
+        clampPhotoView(effectiveCropRect(state, aspect), state.photoView)
     )
+    val rect = state.cropRect?.takeIf { it.isValid }?.let {
+        val rotated = rotateCropRectCounterClockwise(clampCropRect(it))
+        val lock = cropLockRatio(state.cropRatio, nextAspect)
+        clampCropRect(if (lock != null) recropRectToRatio(rotated, lock, nextAspect) else rotated)
+    }
+    return state.copy(
+        rotation = (state.rotation - 90 + 360) % 360,
+        cropRect = rect
+    ).withPhotoView(view)
+}
+
+/** 반전 버튼: 사진을 좌우 반전하고 박스·이동도 함께 뒤집는다. */
+internal fun stateAfterFlip(state: EditState, photoAspect: Float): EditState {
+    val aspect = if (photoAspect.isFinite() && photoAspect > 0f) photoAspect else 1f
+    val view = flipPhotoViewHorizontally(
+        clampPhotoView(effectiveCropRect(state, aspect), state.photoView)
+    )
+    val rect = state.cropRect?.takeIf { it.isValid }?.let { clampCropRect(flipCropRectHorizontally(it)) }
+    return state.copy(flipX = !state.flipX, cropRect = rect).withPhotoView(view)
+}
+
+/** 비율을 골랐을 때의 박스 모양이 그 비율을 지키는지(픽셀 비율). 테스트·검증용. */
+internal fun cropRectPixelRatio(rect: CropRect, photoAspect: Float): Float {
+    val aspect = if (photoAspect.isFinite() && photoAspect > 0f) photoAspect else 1f
+    return if (rect.height <= 0f) 0f else (rect.width * aspect) / rect.height
 }

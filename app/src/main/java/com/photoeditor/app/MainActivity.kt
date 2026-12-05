@@ -4066,13 +4066,14 @@ private fun TrashPhotoCard(
 private fun TrashPreviewImage(
     photo: TrashPhotoEntry?,
     modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop
+    contentScale: ContentScale = ContentScale.Crop,
+    cornerRadiusDp: Float = 8f
 ) {
     // 휴지통 썸네일도 같은 캐시·디코딩 파이프라인을 쓴다.
     var targetPx by remember(photo?.uri) { mutableIntStateOf(0) }
     val bitmap = rememberPhotoThumbnail(photo?.uri, targetPx)
     Box(
-        modifier.clip(RoundedCornerShape(8.dp)).background(LineWarm)
+        modifier.clip(RoundedCornerShape(cornerRadiusDp.dp)).background(LineWarm)
             .onSizeChanged { targetPx = maxOf(it.width, it.height) }
     ) {
         bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = contentScale) }
@@ -4081,13 +4082,30 @@ private fun TrashPreviewImage(
 
 @Composable
 private fun TrashBentoCover(photos: List<TrashPhotoEntry>, modifier: Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (photos.size <= 1) TrashPreviewImage(photos.firstOrNull(), Modifier.fillMaxSize())
+    // 휴지통 앨범 카드의 콜라주도 같은 간격(1.5dp)·곡률(3dp)로 맞춘다.
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(HOME_GALLERY_GAP_DP.dp)) {
+        if (photos.size <= 1) TrashPreviewImage(
+            photos.firstOrNull(),
+            Modifier.fillMaxSize(),
+            cornerRadiusDp = HOME_GALLERY_CORNER_RADIUS_DP
+        )
         else {
-            TrashPreviewImage(photos[0], Modifier.weight(1.6f).fillMaxHeight())
-            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TrashPreviewImage(photos[1], Modifier.weight(1f).fillMaxWidth())
-                if (photos.size > 2) TrashPreviewImage(photos[2], Modifier.weight(1f).fillMaxWidth())
+            TrashPreviewImage(
+                photos[0], Modifier.weight(1.6f).fillMaxHeight(),
+                cornerRadiusDp = HOME_GALLERY_CORNER_RADIUS_DP
+            )
+            Column(
+                Modifier.weight(1f).fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(HOME_GALLERY_GAP_DP.dp)
+            ) {
+                TrashPreviewImage(
+                    photos[1], Modifier.weight(1f).fillMaxWidth(),
+                    cornerRadiusDp = HOME_GALLERY_CORNER_RADIUS_DP
+                )
+                if (photos.size > 2) TrashPreviewImage(
+                    photos[2], Modifier.weight(1f).fillMaxWidth(),
+                    cornerRadiusDp = HOME_GALLERY_CORNER_RADIUS_DP
+                )
             }
         }
     }
@@ -4179,18 +4197,42 @@ private fun BentoPreviewTile(album: PhotoAlbum?, modifier: Modifier = Modifier) 
 
 @Composable
 private fun BentoAlbumCover(photos: List<PhotoEntry>, modifier: Modifier = Modifier) {
-    Row(modifier.clip(RoundedCornerShape(14.dp)), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    // 카드 안쪽 사진 콜라주도 홈·갤러리와 같은 간격(1.5dp)·곡률(3dp)을 쓴다.
+    // 바깥 카드의 둥근 모서리는 카드(Column)가 그대로 그리므로 여기서는 칸마다 곡률을 준다.
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(HOME_GALLERY_GAP_DP.dp)) {
         when (photos.size) {
-            0, 1 -> AlbumCoverImage(photos.firstOrNull(), Modifier.fillMaxSize())
+            0, 1 -> AlbumCoverImage(
+                photos.firstOrNull(),
+                Modifier.fillMaxSize(),
+                cornerRadiusDp = HOME_GALLERY_CORNER_RADIUS_DP
+            )
             2 -> {
-                AlbumCoverImage(photos[0], Modifier.weight(1f).fillMaxHeight())
-                AlbumCoverImage(photos[1], Modifier.weight(1f).fillMaxHeight())
+                AlbumCoverImage(
+                    photos[0], Modifier.weight(1f).fillMaxHeight(),
+                    cornerRadiusDp = HOME_GALLERY_CORNER_RADIUS_DP
+                )
+                AlbumCoverImage(
+                    photos[1], Modifier.weight(1f).fillMaxHeight(),
+                    cornerRadiusDp = HOME_GALLERY_CORNER_RADIUS_DP
+                )
             }
             else -> {
-                AlbumCoverImage(photos[0], Modifier.weight(1.6f).fillMaxHeight())
-                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AlbumCoverImage(photos[1], Modifier.weight(1f).fillMaxWidth())
-                    AlbumCoverImage(photos[2], Modifier.weight(1f).fillMaxWidth())
+                AlbumCoverImage(
+                    photos[0], Modifier.weight(1.6f).fillMaxHeight(),
+                    cornerRadiusDp = HOME_GALLERY_CORNER_RADIUS_DP
+                )
+                Column(
+                    Modifier.weight(1f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(HOME_GALLERY_GAP_DP.dp)
+                ) {
+                    AlbumCoverImage(
+                        photos[1], Modifier.weight(1f).fillMaxWidth(),
+                        cornerRadiusDp = HOME_GALLERY_CORNER_RADIUS_DP
+                    )
+                    AlbumCoverImage(
+                        photos[2], Modifier.weight(1f).fillMaxWidth(),
+                        cornerRadiusDp = HOME_GALLERY_CORNER_RADIUS_DP
+                    )
                 }
             }
         }

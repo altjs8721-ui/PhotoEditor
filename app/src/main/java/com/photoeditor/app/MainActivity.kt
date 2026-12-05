@@ -40,6 +40,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -108,6 +109,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.pow
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -229,6 +231,10 @@ private const val TRASH_FILTER_ALL = "all"
 private const val TRASH_FILTER_ORIGINAL = "original"
 private const val TRASH_FILTER_EDITED = "edited"
 private const val TRASH_FILTER_COMPRESSED = "compressed"
+
+// 앨범 위치(최빈 도시) 계산 시 역지오코딩할 좌표 버킷의 최대 개수.
+// 여행 사진이 수백 장이어도 Geocoder 호출은 이 값 이상 늘리지 않는다.
+private const val MAX_ALBUM_LOCATION_BUCKETS = 8
 
 private fun trashFilterMatches(relativePath: String, subFilter: String): Boolean = when (subFilter) {
     TRASH_FILTER_ORIGINAL -> trashPhotoTypeIcon(relativePath) == "camera"
@@ -574,7 +580,12 @@ private fun PhotoEditorApp() {
     suspend fun resolveAlbumLocation(entries: List<PhotoEntry>): String =
         withContext(Dispatchers.IO) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext "위치 정보 없음"
+            if (!Geocoder.isPresent()) return@withContext "위치 정보 없음"
             val resolver = context.contentResolver
+
+            // 1) 모든 사진의 EXIF GPS를 읽어 소수점 둘째 자리(약 1km) 버킷별 사진 수를 집계한다.
+            //    Geocoder는 네트워크/시스템 호출이라 사진 수만큼 부르면 매우 느리므로 먼저 좌표만 모은다.
+            val bucketCounts = HashMap<Pair<Int, Int>, Int>()
             for (entry in entries) {
                 val coordinate: FloatArray = runCatching {
                     val originalUri = MediaStore.setRequireOriginal(entry.uri)
@@ -586,12 +597,29 @@ private fun PhotoEditorApp() {
                         if (exif.getLatLong(latLong)) latLong else null
                     }
                 }.getOrNull() ?: continue
+                val latKey = (coordinate[0].toDouble() * 100).roundToInt()
+                val lonKey = (coordinate[1].toDouble() * 100).roundToInt()
+                val key = latKey to lonKey
+                bucketCounts[key] = (bucketCounts[key] ?: 0) + 1
+            }
+            if (bucketCounts.isEmpty()) return@withContext "위치 정보 없음"
 
-                val address = runCatching {
-                    if (!Geocoder.isPresent()) return@runCatching null
+            // 2) 사진이 많은 상위 좌표 버킷만 역지오코딩한다(최대 MAX_ALBUM_LOCATION_BUCKETS회).
+            //    같은 좌표는 사진이 많아도 한 번만 조회하고, 동률이면 좌표 순서로 정렬해 결과를 고정한다.
+            val topBuckets = bucketCounts.entries
+                .sortedWith(
+                    compareByDescending<Map.Entry<Pair<Int, Int>, Int>> { it.value }
+                        .thenBy { it.key.first }
+                        .thenBy { it.key.second }
+                )
+                .take(MAX_ALBUM_LOCATION_BUCKETS)
+
+            val geocoder = Geocoder(context, Locale.getDefault())
+            val cityCounts = LinkedHashMap<String, Int>()
+            for ((bucket, count) in topBuckets) {
+                val city = runCatching {
                     @Suppress("DEPRECATION")
-                    Geocoder(context, Locale.getDefault())
-                        .getFromLocation(coordinate[0].toDouble(), coordinate[1].toDouble(), 1)
+                    geocoder.getFromLocation(bucket.first / 100.0, bucket.second / 100.0, 1)
                         ?.firstOrNull()
                         ?.let { place ->
                             place.locality
@@ -600,9 +628,23 @@ private fun PhotoEditorApp() {
                                 ?: place.countryName
                         }
                 }.getOrNull()
-                if (!address.isNullOrBlank()) return@withContext address
+                if (city.isNullOrBlank()) continue
+                // 같은 도시명으로 묶어 사진 수를 합산한다. 삽입 순서 = 사진이 많은 버킷 순서.
+                cityCounts[city] = (cityCounts[city] ?: 0) + count
             }
-            "위치 정보 없음"
+            if (cityCounts.isEmpty()) return@withContext "위치 정보 없음"
+
+            // 3) 사진 수 합계가 가장 많은 도시(최빈값)를 고른다.
+            //    동률이면 먼저 나온(사진이 많은) 버킷의 도시를 유지한다.
+            var bestCity = ""
+            var bestCount = 0
+            for ((city, count) in cityCounts) {
+                if (count > bestCount) {
+                    bestCity = city
+                    bestCount = count
+                }
+            }
+            bestCity.ifBlank { "위치 정보 없음" }
         }
 
     suspend fun showAlbumSetup(queue: List<PhotoEntry>) {
@@ -1298,26 +1340,39 @@ private fun PhotoEditorApp() {
             },
             bottomBar = {
                 AnimatedVisibility(visible = screen == "gallery" && selected.isNotEmpty()) {
-                    Surface(color = Color.White, shadowElevation = 10.dp, shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)) {
-                        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("${selected.size}장 선택됨", color = Ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { selected.clear() }) { Text("선택 해제") }
-                            }
-                            Button(
-                                onClick = { startEditingSelectedPhotos() },
-                                modifier = Modifier.fillMaxWidth(),
-                                enabled = selected.isNotEmpty()
-                            ) { Text("새 편집 앨범 만들기") }
-                        }
+                    // B안: 불투명 흰색 2단 슬림 바. [해제]는 두지 않고 뒤로가기로 선택을 푼다.
+                    SlimSelectionBar(
+                        badgeText = "${selected.size}개 선택됨",
+                        modifier = Modifier.fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        SlimBarButton(
+                            "plus",
+                            "새 편집 앨범 만들기",
+                            enabled = selected.isNotEmpty(),
+                            filled = true,
+                            modifier = Modifier.weight(1f)
+                        ) { startEditingSelectedPhotos() }
                     }
                 }
                 AnimatedVisibility(visible = (screen == "editAlbums" || screen == "uploadAlbums") && albumManagementMode) {
-                    Row(
-                        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    SlimSelectionBar(
+                        badgeText = "${selectedAlbumPaths.size}개 선택됨",
+                        modifier = Modifier.fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        destructiveLabel = "삭제",
+                        destructiveIcon = "trash",
+                        destructiveEnabled = selectedAlbumPaths.isNotEmpty(),
+                        onDestructive = { showDeleteAlbumDialog = true }
                     ) {
-                        AlbumManagementButton("pencil-line", "앨범명 변경", screen == "editAlbums" && selectedAlbumPaths.size == 1, Modifier.weight(1f)) {
+                        SlimBarButton(
+                            "pencil-line",
+                            "이름 변경",
+                            enabled = screen == "editAlbums" && selectedAlbumPaths.size == 1,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             val album = editAlbums.firstOrNull { it.relativePath == selectedAlbumPaths.firstOrNull() }
                             if (album != null) {
                                 renameAlbumName = album.name
@@ -1331,10 +1386,13 @@ private fun PhotoEditorApp() {
                                 }
                             }
                         }
-                        AlbumManagementButton("trash", "앨범 삭제", selectedAlbumPaths.isNotEmpty(), Modifier.weight(1f)) {
-                            showDeleteAlbumDialog = true
-                        }
-                        AlbumManagementButton("scaling", "용량 조절", screen == "editAlbums" && selectedAlbumPaths.size == 1, Modifier.weight(1f)) {
+                        Box(Modifier.width(1.dp).height(18.dp).background(Color(0xFFE8EAF0)))
+                        SlimBarButton(
+                            "scaling",
+                            if (screen == "uploadAlbums") "용량" else "용량 조절",
+                            enabled = screen == "editAlbums" && selectedAlbumPaths.size == 1,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             infoMessage = "앨범 단위 용량 조절은 다음 단계에서 연결할 예정입니다."
                         }
                     }
@@ -1780,7 +1838,6 @@ private fun PhotoEditorApp() {
                                         selectedTrashUris.clear()
                                         selectedTrashUris.addAll(next)
                                     },
-                                    onClearSelection = { selectedTrashUris.clear() },
                                     onRestoreSelected = { uris -> requestRestore(uris) },
                                     onDeleteSelected = { uris -> requestPermanentDelete(uris, "선택한 항목") },
                                     onOpenPhoto = { photo ->
@@ -1809,19 +1866,33 @@ private fun PhotoEditorApp() {
                             val albumSelection = selectedTrashUris.filter { uri -> album.photos.any { it.uri == uri } }
                             Box(Modifier.fillMaxSize()) {
                                 Column(Modifier.fillMaxSize()) {
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text("${album.photos.size}장 · ${formatBytes(album.sizeBytes)}", color = Muted, fontSize = 12.sp,
-                                            modifier = Modifier.weight(1f))
-                                        TextButton(onClick = { requestRestore(album.photos.map { it.uri }) }) { Text("앨범 복원") }
-                                        TextButton(onClick = { requestPermanentDelete(album.photos.map { it.uri }, "${album.name} 앨범") }) {
-                                            Text("영구 삭제", color = Color(0xFFC64B4B))
+                                    // 상단 요약 카드: 선택 중에는 선택한 항목 기준 바가 뜨므로
+                                    // 앨범 전체 [앨범 복원]/[영구 삭제]는 숨겨 동작을 헷갈리지 않게 한다.
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color.White)
+                                            .border(1.dp, Color(0xFFE8EAF0), RoundedCornerShape(12.dp))
+                                            .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            "${album.photos.size}장 · ${formatBytes(album.sizeBytes)}",
+                                            color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f)
+                                        )
+                                        if (albumSelection.isEmpty()) {
+                                            TextButton(onClick = { requestRestore(album.photos.map { it.uri }) }) { Text("앨범 복원") }
+                                            TextButton(onClick = { requestPermanentDelete(album.photos.map { it.uri }, "${album.name} 앨범") }) {
+                                                Text("영구 삭제", color = Color(0xFFC64B4B))
+                                            }
                                         }
                                     }
+                                    Spacer(Modifier.height(8.dp))
                                     LazyVerticalGrid(
                                         columns = GridCells.Fixed(3),
                                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                                        contentPadding = PaddingValues(bottom = if (albumSelection.isNotEmpty()) 78.dp else 8.dp),
+                                        contentPadding = PaddingValues(bottom = if (albumSelection.isNotEmpty()) 112.dp else 8.dp),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
@@ -1840,13 +1911,18 @@ private fun PhotoEditorApp() {
                                     }
                                 }
                                 if (albumSelection.isNotEmpty()) {
-                                    TrashSelectionBar(
+                                    SlimSelectionBar(
+                                        badgeText = "${albumSelection.size}개 선택됨",
                                         modifier = Modifier.align(Alignment.BottomCenter)
-                                            .padding(horizontal = 2.dp, vertical = 4.dp),
-                                        onClear = { selectedTrashUris.clear() },
-                                        onRestore = { requestRestore(albumSelection.toList()) },
-                                        onDelete = { requestPermanentDelete(albumSelection.toList(), "${album.name} 앨범 선택") }
-                                    )
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        destructiveLabel = "영구 삭제",
+                                        destructiveIcon = "shredder",
+                                        onDestructive = { requestPermanentDelete(albumSelection.toList(), "${album.name} 앨범 선택") }
+                                    ) {
+                                        SlimBarButton("rotate-ccw", "복원", accent = true, modifier = Modifier.weight(1f)) {
+                                            requestRestore(albumSelection.toList())
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2172,7 +2248,6 @@ private fun TrashScreenContent(
     onTabChange: (String) -> Unit,
     onSubFilterChange: (String) -> Unit,
     onSelectionChange: (Set<Uri>) -> Unit,
-    onClearSelection: () -> Unit,
     onRestoreSelected: (List<Uri>) -> Unit,
     onDeleteSelected: (List<Uri>) -> Unit,
     onOpenPhoto: (TrashPhotoEntry) -> Unit,
@@ -2204,7 +2279,7 @@ private fun TrashScreenContent(
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = if (selectionMode) 84.dp else 16.dp)
+                    contentPadding = PaddingValues(bottom = if (selectionMode) 112.dp else 16.dp)
                 ) {
                     item {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2299,12 +2374,18 @@ private fun TrashScreenContent(
                 }
 
                 if (selectionMode) {
-                    TrashSelectionBar(
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 2.dp, vertical = 4.dp),
-                        onClear = onClearSelection,
-                        onRestore = { onRestoreSelected(selectedUris.toList()) },
-                        onDelete = { onDeleteSelected(selectedUris.toList()) }
-                    )
+                    SlimSelectionBar(
+                        badgeText = "${selectedUris.size}개 선택됨",
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        destructiveLabel = "영구 삭제",
+                        destructiveIcon = "shredder",
+                        onDestructive = { onDeleteSelected(selectedUris.toList()) }
+                    ) {
+                        SlimBarButton("rotate-ccw", "복원", accent = true, modifier = Modifier.weight(1f)) {
+                            onRestoreSelected(selectedUris.toList())
+                        }
+                    }
                 }
             }
         }
@@ -2491,39 +2572,112 @@ private fun RestoredPhotoTile(
 }
 
 @Composable
-private fun TrashSelectionBar(
+private fun SlimSelectionBar(
+    badgeText: String,
     modifier: Modifier = Modifier,
-    onClear: () -> Unit,
-    onRestore: () -> Unit,
-    onDelete: () -> Unit
+    destructiveLabel: String? = null,
+    destructiveIcon: String = "shredder",
+    destructiveEnabled: Boolean = true,
+    onDestructive: (() -> Unit)? = null,
+    content: @Composable RowScope.() -> Unit
 ) {
-    Row(
-        modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color.White)
-            .border(1.dp, Color(0xFFE8EAF0), RoundedCornerShape(18.dp))
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    // B안(2단 슬림 바): 불투명 흰색 + 얇은 테두리 + 부드러운 그림자. 글래스모피즘/반투명은 쓰지 않는다.
+    // 1단은 중앙의 작은 알약 배지, 2단은 흰색 슬림 바와 간격을 둔 붉은 캡슐로 나눈다.
+    Column(
+        modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        TrashBarButton("x", "해제", Color(0xFFF1F2F2), Ink, Modifier.weight(1f), onClear)
-        TrashBarButton("rotate-ccw", "복원", Color(0xFFEAF1FF), Color(0xFF3478D4), Modifier.weight(1f), onRestore)
-        TrashBarButton("shredder", "영구 삭제", Color(0xFFFFEEEE), Color(0xFFC64B4B), Modifier.weight(1f), onDelete)
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = Color.White,
+            border = BorderStroke(1.dp, Color(0xFFE8EAF0)),
+            shadowElevation = 2.dp
+        ) {
+            Text(
+                badgeText,
+                color = Ink,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(18.dp),
+                color = Color.White,
+                border = BorderStroke(1.dp, Color(0xFFE8EAF0)),
+                shadowElevation = 6.dp
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    content = content
+                )
+            }
+            if (destructiveLabel != null && onDestructive != null) {
+                SlimBarDestructiveButton(destructiveIcon, destructiveLabel, destructiveEnabled, onDestructive)
+            }
+        }
     }
 }
 
 @Composable
-private fun TrashBarButton(
+private fun SlimBarButton(
     icon: String,
     label: String,
-    background: Color,
-    contentColor: Color,
+    enabled: Boolean = true,
+    filled: Boolean = false,
+    accent: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val contentColor = when {
+        !enabled -> Muted.copy(alpha = 0.45f)
+        filled -> Color.White
+        accent -> Accent
+        else -> Ink
+    }
+    val background = when {
+        !enabled -> Color.Transparent
+        filled -> Accent
+        accent -> Color(0xFFEAF1FF)
+        else -> Color.Transparent
+    }
     Row(
-        modifier.clip(RoundedCornerShape(50)).background(background).clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 9.dp),
+        modifier.clip(RoundedCornerShape(50)).background(background)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        LucideIcon(icon, Modifier.size(15.dp), color = contentColor)
+        Spacer(Modifier.size(4.dp))
+        Text(label, color = contentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun SlimBarDestructiveButton(
+    icon: String,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    // 되돌리기 힘든 동작은 흰 바와 간격을 둔 연한 붉은 캡슐로 분리한다.
+    val contentColor = if (enabled) Color(0xFFC64B4B) else Color(0xFFC64B4B).copy(alpha = 0.42f)
+    Row(
+        Modifier.clip(RoundedCornerShape(50))
+            .background(Color(0xFFFFEEEE))
+            .border(1.dp, Color(0xFFF3D3D3), RoundedCornerShape(50))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
@@ -2695,28 +2849,6 @@ private fun TrashSelectionCheck(
         contentAlignment = Alignment.Center
     ) {
         if (selected) LucideIcon("check", Modifier.size(15.dp), color = Color.White, strokeWidth = 2.5f)
-    }
-}
-
-@Composable
-private fun AlbumManagementButton(
-    icon: String,
-    label: String,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Column(
-        modifier.height(76.dp).clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = if (enabled) 0.78f else 0.42f))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 9.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        LucideIcon(icon, Modifier.size(23.dp), color = if (enabled) Ink else Muted.copy(alpha = 0.45f))
-        Spacer(Modifier.height(5.dp))
-        Text(label, color = if (enabled) Ink else Muted.copy(alpha = 0.45f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }
 

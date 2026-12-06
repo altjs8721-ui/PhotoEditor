@@ -1485,6 +1485,9 @@ private fun PhotoEditorApp() {
             return
         }
         albumSelectedUris.clear()
+        // 용량 조절 목록으로 넘길 때 이전 앨범 선택 상태가 남지 않게 한다(앨범 통째 복사와 같다).
+        albumManagementMode = false
+        selectedAlbumPaths.clear()
         scope.launch {
             infoMessage = resizeCopyMessage(
                 copyPhotoBundlesToResize(listOf(albumName to entries))

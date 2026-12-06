@@ -2477,7 +2477,7 @@ private fun PhotoEditorApp() {
                         showExitDialog = false
                         exitEditorAndRefresh()
                     }) {
-                        Text("저장 없이 종료", color = Color(0xFFC65C5C), fontWeight = FontWeight.SemiBold)
+                        Text("저장 없이 종료", fontWeight = FontWeight.SemiBold)
                     }
                 },
                 dismissButton = {
@@ -3588,7 +3588,7 @@ private fun PhotoEditorApp() {
         AlertDialog(
             shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { showNewAlbumDialog = false; editorQueue = emptyList(); editorIndex = 0; activeEditAlbumPath = null },
-            title = { Text("앨범명 설정") },
+            title = { Text("새 앨범 이름") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     androidx.compose.material3.OutlinedTextField(
@@ -3653,10 +3653,7 @@ private fun PhotoEditorApp() {
                         showNewAlbumDialog = false
                         selected.clear()
                     }
-                }) { Text("확인") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNewAlbumDialog = false; editorQueue = emptyList(); editorIndex = 0; activeEditAlbumPath = null }) { Text("취소") }
+                }) { Text("생성") }
             }
         )
     }
@@ -3665,7 +3662,7 @@ private fun PhotoEditorApp() {
         AlertDialog(
             shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { showRenameAlbumDialog = false },
-            title = { Text("앨범명 변경") },
+            title = { Text("앨범 이름 변경") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     androidx.compose.material3.OutlinedTextField(
@@ -3730,8 +3727,7 @@ private fun PhotoEditorApp() {
                     }
                     showRenameAlbumDialog = false
                 }) { Text("변경") }
-            },
-            dismissButton = { TextButton(onClick = { showRenameAlbumDialog = false }) { Text("취소") } }
+            }
         )
     }
 
@@ -3747,7 +3743,7 @@ private fun PhotoEditorApp() {
         AlertDialog(
             shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { if (!mergeInProgress) showMergeAlbumsDialog = false },
-            title = { Text("앨범 ${mergeAlbumPaths.size}개 병합") },
+            title = { Text("앨범 합치기") },
             text = {
                 Column(
                     Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
@@ -3760,7 +3756,7 @@ private fun PhotoEditorApp() {
                             mergeAlbumNameError = null
                         },
                         singleLine = true,
-                        label = { Text("병합 앨범명") },
+                        label = { Text("새 앨범 이름") },
                         isError = mergeAlbumNameError != null,
                         supportingText = mergeAlbumNameError?.let { message ->
                             @Composable { Text(message) }
@@ -3768,7 +3764,7 @@ private fun PhotoEditorApp() {
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        "사진 ${mergePhotoCount}장을 한 폴더로 옮깁니다. 원본 파일은 지우지 않고 위치만 바꿉니다.",
+                        "사진 ${mergePhotoCount}장을 한 앨범에 합칩니다.",
                         color = Muted, fontSize = 12.sp
                     )
                     // 날짜·위치·앨범 이름을 구분하지 않고 추천 칩을 하나의 목록으로 합쳐 병렬 나열한다.
@@ -3805,13 +3801,7 @@ private fun PhotoEditorApp() {
                 TextButton(
                     enabled = !mergeInProgress,
                     onClick = { mergeAlbums(mergeAlbumPaths, mergeAlbumNameField.text, mergeAlbumIsUpload) }
-                ) { Text(if (mergeInProgress) "병합 중..." else "병합") }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !mergeInProgress,
-                    onClick = { showMergeAlbumsDialog = false }
-                ) { Text("취소") }
+                ) { Text(if (mergeInProgress) "합치는 중..." else "합치기") }
             }
         )
     }
@@ -3920,8 +3910,7 @@ private fun PhotoEditorApp() {
             },
             confirmButton = {
                 TextButton(enabled = targetBytes > 0L, onClick = { startResize() }) { Text("압축") }
-            },
-            dismissButton = { TextButton(onClick = { showResizeDialog = false }) { Text("취소") } }
+            }
         )
     }
 
@@ -3951,14 +3940,13 @@ private fun PhotoEditorApp() {
         AlertDialog(
             shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { showDeleteAlbumDialog = false },
-            title = { Text(if (targetAlbums.size == 1) "${targetAlbums.first().name}을 정말로 삭제하시겠습니까?" else "선택한 ${targetAlbums.size}개 앨범을 정말로 삭제하시겠습니까?") },
+            title = { Text(if (targetAlbums.size == 1) "${targetAlbums.first().name}을 정말 삭제할까요?" else "선택한 ${targetAlbums.size}개 앨범을 정말 삭제할까요?") },
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteAlbumDialog = false
                     requestMoveToTrash(targetAlbums.flatMap { it.photos.map(PhotoEntry::uri) }, clearAlbumSelection = true, deletedAlbums = targetAlbums)
-                }) { Text("삭제", color = Color(0xFFC65C5C)) }
-            },
-            dismissButton = { TextButton(onClick = { showDeleteAlbumDialog = false }) { Text("취소") } }
+                }) { Text("삭제") }
+            }
         )
     }
 
@@ -3984,12 +3972,6 @@ private fun PhotoEditorApp() {
                         color = Muted,
                         fontSize = 13.sp
                     )
-                    Text(
-                        "편집본은 그대로 유지되며, 연결된 원본 사진만 시스템 휴지통으로 이동합니다. " +
-                            "원본이 영구삭제되면 기존 편집본 기준으로만 재편집할 수 있습니다.",
-                        color = Muted,
-                        fontSize = 12.sp
-                    )
                 }
             },
             confirmButton = {
@@ -4004,10 +3986,7 @@ private fun PhotoEditorApp() {
                             successMessage = originalCleanupSuccessMessage(targets.size)
                         )
                     }
-                }) { Text("휴지통으로 이동", color = Color(0xFFC65C5C)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCleanupOriginalsDialog = false }) { Text("취소") }
+                }) { Text("정리") }
             }
         )
     }
@@ -4110,8 +4089,7 @@ private fun PhotoEditorApp() {
             },
             confirmButton = {
                 TextButton(onClick = { confirmPermanentDelete() }) { Text("영구 삭제", color = Color(0xFFC65C5C)) }
-            },
-            dismissButton = { TextButton(onClick = { showPermanentDeleteDialog = false }) { Text("취소") } }
+            }
         )
     }
 
@@ -6287,12 +6265,6 @@ private fun PhotoEditorScreen(
             shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { if (!saving) showDeleteDialog = false },
             title = { Text(if (reedit) "이 편집본을 삭제할까요?" else "사진을 삭제할까요?") },
-            text = {
-                Text(
-                    if (reedit) "재편집 중인 편집본만 시스템 휴지통으로 이동합니다. 원본과 다른 편집본은 그대로입니다."
-                    else "삭제를 진행하면 사진이 시스템 휴지통으로 이동합니다. 휴지통에서 복원할 수 있습니다."
-                )
-            },
             confirmButton = {
                 TextButton(
                     enabled = !saving,
@@ -6301,9 +6273,6 @@ private fun PhotoEditorScreen(
                         onDelete()
                     }
                 ) { Text("삭제", color = Color(0xFFC65C5C)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteDialog = false }) { Text("취소") }
             }
         )
     }

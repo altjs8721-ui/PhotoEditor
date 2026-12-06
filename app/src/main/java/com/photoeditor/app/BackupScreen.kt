@@ -180,10 +180,9 @@ internal fun BackupScreen(
         AlertDialog(
             shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { request.answer.complete(false) },
-            title = { Text("기존 ZIP을 교체할까요?") },
-            text = { Text("${request.name}이 이미 있습니다. 새 ZIP이 완성되면 교체합니다.") },
-            confirmButton = { TextButton(onClick = { request.answer.complete(true) }) { Text("교체") } },
-            dismissButton = { TextButton(onClick = { request.answer.complete(false) }) { Text("취소") } }
+            title = { Text("${request.name}이 이미 있습니다.") },
+            text = { Text("기존 ZIP을 교체할까요?") },
+            confirmButton = { TextButton(onClick = { request.answer.complete(true) }) { Text("교체") } }
         )
     }
 

@@ -3431,3 +3431,59 @@ AlbumPhotoViewer에서 사진 정보(앨범명 / 해상도·용량)가 Horizonta
      용량 조절 화면으로 넘어가는지, 앨범 통째 복사도 그대로 되는지
   3) 선택 수가 흰 바 위 왼쪽에 카드 없이 글자로만 보이는지(갤러리·앨범·용량 조절·휴지통)
   4) ZIP 백업이 끝나면 토스트가 뜨고, 용량 조절 압축이 끝나면 압축 결과 토스트가 뜨는지
+
+============================================================
+[2026-12-06 앨범 카드 장수 칩 · scaling 아이콘 · 압축 전/후 용량 칩]
+============================================================
+
+1) 무엇을 고쳤나
+
+- 앨범 목록 카드(편집한 사진·용량 조절 공통)에서 썸네일 아래 "N장" 글자 줄을 없애고,
+  썸네일 오른쪽 아래에 반투명 검정 칩(흰 글씨 11sp)으로 장수를 띄웠다.
+- 용량 조절(uploadAlbums) 카드의 앨범 제목 바로 앞에 Lucide `scaling` 아이콘을 두었다.
+  압축 전에는 연한 회색(`Muted.copy(alpha = 0.4f)`), 압축을 마친 앨범은 진한 올리브(`Accent`).
+- 제목 아래 자리에는 용량 칩을 두었다. 압축 전에는 지금 앨범 총 용량(예: `42.3 MB`),
+  압축을 마치면 `42.3 MB → 18.7 MB`로 전/후를 함께 보여 준다(연한 올리브 배경 + 테두리).
+- 앨범별 "압축 전 총 용량"과 "압축 완료" 여부를 SharedPreferences(`resize_album_state`)에 남겨,
+  앱을 껐다 켜도 용량 조절 화면에 그대로 보인다.
+
+2) 방법
+
+- 새 파일 `app/src/main/java/com/photoeditor/app/ResizeAlbumState.kt`
+  - `ResizeAlbumState(beforeBytes, compressed)` — 앨범 하나의 압축 상태.
+  - `ResizeAlbumStateStore` — 경로별 상태 읽기·저장·삭제·정리. 저장은 `ResizeAlbumStateStorage`
+    인터페이스(`SharedPrefsResizeAlbumStateStorage`가 실제 구현)로 추상화해 단위 테스트에서
+    메모리 저장소로 바꿔 끼운다. Room 스키마는 건드리지 않는다.
+  - 순수 함수: `resizeAlbumSizeChipLabel`(칩 문구), `shouldMarkResizeCompleted`(완료 판정),
+    `resizeBeforeBytesToKeep`(압축 전 값 유지 규칙), `resizeStatePathKey`(끝 `/` 정규화).
+- `startResize()`: 앨범별 `albumBeforeSum`·`albumReplaced`·`albumFailed`를 따로 모아,
+  앨범마다 완료 여부를 판단해 `markCompleted(relativePath, albumBeforeSum)`로 저장한다.
+  여러 앨범을 한 번에 골라도 앨범별 값이 섞이지 않는다. 같은 앨범을 다시 압축해도
+  "압축 전 용량"은 처음 값(원래 크기)을 그대로 둔다.
+  완료 판정: 한 장이라도 줄였으면 완료, 아무것도 줄이지 않았어도 실패가 없으면(이미 목표 이하)
+  완료. 전부 실패했으면 완료로 남기지 않는다.
+- 기록 정리: ① 용량 조절로 새 앨범 폴더를 만들 때 그 경로 기록을 지우고 미압축으로 시작
+  ② 용량 조절 앨범을 병합하면 병합 대상·새 앨범 기록을 지운다(새 앨범은 미압축)
+  ③ `refreshPhotos()`에서 권한이 온전할 때만, 지금 없는 용량 조절 앨범의 기록을 정리한다.
+- 카드 UI(`MainActivity.kt`): 썸네일을 `Box`로 감싸 `BentoAlbumCover`를 `matchParentSize()`로 깔고
+  장수 칩을 `Alignment.BottomEnd`에 올렸다. 용량 조절 카드만 제목 줄(`Row` + `scaling` 아이콘)과
+  용량 칩을 그린다. 긴 앨범명은 아이콘 옆에서 그대로 줄바꿈된다(`weight(1f, fill = false)`).
+- 표시 규칙: 압축 뒤 사진을 더 넣어 지금 용량이 압축 전보다 크면 화살표 없이 지금 용량만,
+  총 용량을 알 수 없으면(0) 칩을 띄우지 않는다.
+
+3) 검증 (2026-12-06, 이 작업 환경)
+
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest --max-workers=1
+  -Pandroid.builder.sdkDownload=false` → BUILD SUCCESSFUL. 전체 318개 중 실패 0.
+  새 ResizeAlbumStateTest 15개(미기록 상태, 완료 기록, 두 번째 압축에서 처음 크기 유지,
+  크기 모를 때 완료만 기록, 끝 `/` 정규화, 빈 경로 무시, 삭제·병합 정리, 없는 앨범 정리,
+  완료 판정 4가지, 압축 전 칩·전후 칩·늘어난 뒤 칩·크기 모를 때 칩 없음).
+- `JAVA_HOME=... sh gradlew assembleDebug --max-workers=1 -Pandroid.builder.sdkDownload=false`
+  → BUILD SUCCESSFUL. APK: `app/build/outputs/apk/debug/app-debug.apk`.
+- 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
+  1) 편집 앨범·용량 조절 앨범 카드 모두 썸네일 오른쪽 아래에 `N장` 칩이 사진 위에 뜨고,
+     썸네일 아래 글자 줄이 사라졌는지(넓은 카드·좁은 카드 모두)
+  2) 용량 조절 카드의 제목 앞 `scaling` 아이콘이 압축 전에는 흐리고, 압축 뒤에는 진해지는지
+  3) 압축 전 카드에 지금 총 용량이, 압축을 마친 카드에 `압축 전 → 지금`이 칩으로 보이는지
+  4) 앱을 완전히 종료했다 켜도 그 상태가 유지되는지
+  5) 용량 조절 앨범을 병합하면 새 앨범이 미압축(흐린 아이콘·현재 용량 칩)으로 보이는지

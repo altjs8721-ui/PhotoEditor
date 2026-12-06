@@ -978,6 +978,16 @@ private fun PhotoEditorApp() {
     var resizeRunning by remember { mutableStateOf(false) }
     // (처리한 장수, 전체 장수). 진행 팝업의 "압축 중... (3/12)"에 쓴다.
     var resizeProgress by remember { mutableStateOf(0 to 0) }
+    // 용량 조절 앨범별 "압축 전 용량·압축 완료 여부"를 기기에 남긴다(앱을 껐다 켜도 카드에 그대로 보이게).
+    val resizeStateStore = remember(context) {
+        ResizeAlbumStateStore(
+            SharedPrefsResizeAlbumStateStorage(
+                context.getSharedPreferences(RESIZE_STATE_PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            )
+        )
+    }
+    // 저장된 압축 상태를 다시 읽어야 할 때 올린다(압축 완료·앨범 병합·기록 정리).
+    var resizeStateVersion by remember { mutableIntStateOf(0) }
     // 원본 정리: 확인 팝업에 필요한 값을 미리 계산해 둔다.
     var showCleanupOriginalsDialog by remember { mutableStateOf(false) }
     var cleanupLoading by remember { mutableStateOf(false) }
@@ -1161,6 +1171,16 @@ private fun PhotoEditorApp() {
             val refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
             photos.clear()
             photos.addAll(refreshed)
+            // 사라진 용량 조절 앨범의 압축 기록은 정리한다. 권한이 온전히 있어 목록을 믿을 수 있을 때만 한다.
+            if (Environment.isExternalStorageManager() || hasFullGalleryReadAccess(context)) {
+                runCatching {
+                    resizeStateStore.pruneMissing(
+                        refreshed.map { it.relativePath }
+                            .filter { it.startsWith("$PHOTO_EDITOR_UPLOAD_FOLDER/") }
+                            .distinct()
+                    )
+                }.onSuccess { resizeStateVersion++ }
+            }
             syncActiveAlbum(refreshed)
         }
     }
@@ -1397,6 +1417,11 @@ private fun PhotoEditorApp() {
             }
             // 병합으로 사라진 폴더는 휴지통 분류용 삭제 기록에서도 정리한다.
             persistDeletedAlbumPaths(deletedAlbumPaths - targetPaths.toSet() - setOf(targetPath))
+            if (isUpload) {
+                // 병합된 용량 조절 앨범은 사진 구성이 바뀌었으므로 미압축 상태로 시작한다.
+                resizeStateStore.clearAll(targetPaths + targetPath)
+                resizeStateVersion++
+            }
             albumManagementMode = false
             selectedAlbumPaths.clear()
             refreshPhotos()
@@ -1425,6 +1450,8 @@ private fun PhotoEditorApp() {
         for ((albumName, entries) in bundles) {
             if (entries.isEmpty()) continue
             val targetPath = nextResizeTargetPath(albumName, taken)
+            // 방금 만든 폴더다. 같은 경로를 쓰던 예전 압축 기록이 남아 있으면 지우고 미압축으로 시작한다.
+            resizeStateStore.clear(targetPath)
             val outcome = withContext(Dispatchers.IO) {
                 copyPhotosToFolder(context, entries, targetPath)
             }
@@ -1557,24 +1584,40 @@ private fun PhotoEditorApp() {
                     queryPhotoSizesBytes(context, entries.map { it.uri })
                 }
                 // 앨범별로 묶어, 전체 합계 기준은 앨범마다 목표 합계를 나눠 준다.
-                for ((_, groupEntries) in entries.groupBy { it.relativePath }) {
+                for ((albumPath, groupEntries) in entries.groupBy { it.relativePath }) {
                     val ordered = groupEntries.sortedByDescending { it.date }
                     val beforeList = ordered.map { sizes[it.uri.toString()] ?: it.sizeBytes }
                     val targets = when (basis) {
                         ResizeBasis.TOTAL -> allocateTotalTargets(beforeList, targetBytes).targets
                         ResizeBasis.PER_PHOTO -> beforeList.map { targetBytes }
                     }
+                    // 카드에 보여 줄 앨범 단위 합계. 여러 앨범을 한 번에 골라도 앨범마다 따로 남긴다.
+                    var albumBeforeSum = 0L
+                    var albumReplaced = 0
+                    var albumFailed = 0
                     for ((index, photo) in ordered.withIndex()) {
                         resizeProgress = (processed + 1) to entries.size
                         val result = withContext(Dispatchers.IO) {
                             compressPhotoInPlace(context, photo, targets[index], beforeList[index])
                         }
-                        beforeSum += result.beforeBytes
+                        albumBeforeSum += result.beforeBytes
                         afterSum += result.afterBytes
-                        if (result.changed) replacedCount++
-                        if (result.error != null) failedCount++
+                        if (result.changed) {
+                            replacedCount++
+                            albumReplaced++
+                        }
+                        if (result.error != null) {
+                            failedCount++
+                            albumFailed++
+                        }
                         processed++
                         resizeProgress = processed to entries.size
+                    }
+                    beforeSum += albumBeforeSum
+                    // 앨범별 "압축 전 용량"과 완료 여부를 저장해, 다음에 앱을 열어도 카드에 그대로 보이게 한다.
+                    if (shouldMarkResizeCompleted(albumReplaced, albumFailed)) {
+                        resizeStateStore.markCompleted(albumPath, albumBeforeSum)
+                        resizeStateVersion++
                     }
                 }
                 albumManagementMode = false
@@ -2976,9 +3019,79 @@ private fun PhotoEditorApp() {
                                             .padding(10.dp),
                                         verticalArrangement = Arrangement.spacedBy(7.dp)
                                     ) {
-                                        BentoAlbumCover(album.photos, Modifier.fillMaxWidth().aspectRatio(if (wide) 1.8f else 1f))
-                                        Text(album.name, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                        Text("${album.photos.size}장", color = Muted, fontSize = 12.sp)
+                                        val resizeState = if (screen == "uploadAlbums") {
+                                            remember(album.relativePath, resizeStateVersion) {
+                                                resizeStateStore.stateOf(album.relativePath)
+                                            }
+                                        } else {
+                                            ResizeAlbumState()
+                                        }
+                                        // 썸네일 오른쪽 아래에 장수 칩을 띄우고, 썸네일 아래 "N장" 글자 줄은 없앴다.
+                                        Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 1.8f else 1f)) {
+                                            BentoAlbumCover(album.photos, Modifier.matchParentSize())
+                                            Text(
+                                                "${album.photos.size}장",
+                                                modifier = Modifier.align(Alignment.BottomEnd)
+                                                    .padding(6.dp)
+                                                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                                color = Color.White,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                        if (screen == "uploadAlbums") {
+                                            // 제목 바로 앞 scaling 아이콘: 압축 전에는 연한 회색, 압축을 마치면 진한 올리브색.
+                                            Row(verticalAlignment = Alignment.Top) {
+                                                LucideIcon(
+                                                    "scaling",
+                                                    Modifier.padding(top = 2.dp).size(15.dp),
+                                                    color = if (resizeState.compressed) {
+                                                        Accent
+                                                    } else {
+                                                        Muted.copy(alpha = 0.4f)
+                                                    }
+                                                )
+                                                Text(
+                                                    album.name,
+                                                    modifier = Modifier.padding(start = 5.dp).weight(1f, fill = false),
+                                                    color = Ink,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                            // 제목 아래 칩: 압축 전에는 지금 용량, 압축을 마치면 "압축 전 → 지금".
+                                            val albumTotalBytes = album.photos.sumOf { it.sizeBytes }
+                                            val sizeLabel = resizeAlbumSizeChipLabel(resizeState, albumTotalBytes)
+                                            if (sizeLabel != null) {
+                                                Text(
+                                                    sizeLabel,
+                                                    modifier = Modifier
+                                                        .background(
+                                                            if (resizeState.compressed) AccentSoft else SurfaceMuted,
+                                                            RoundedCornerShape(50)
+                                                        )
+                                                        .border(
+                                                            1.dp,
+                                                            if (resizeState.compressed) {
+                                                                Accent.copy(alpha = 0.35f)
+                                                            } else {
+                                                                LineWarm
+                                                            },
+                                                            RoundedCornerShape(50)
+                                                        )
+                                                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                                                    color = if (resizeState.compressed) Accent else Muted,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (resizeState.compressed) {
+                                                        FontWeight.SemiBold
+                                                    } else {
+                                                        FontWeight.Normal
+                                                    }
+                                                )
+                                            }
+                                        } else {
+                                            Text(album.name, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                        }
                                     }
                                 }
                             }

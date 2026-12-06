@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -207,55 +208,65 @@ internal fun BackupScreen(
             )
         } else {
             val selectedCount = albums.count { it.path in selected }
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (albums.isEmpty()) {
-                    item { Text("백업할 편집 앨범이 없습니다.", Modifier.padding(16.dp)) }
-                }
-                items(albums, key = { it.path }) { album ->
-                    val checked = album.path in selected
-                    val plan = plans[album.path]?.takeIf { it.album == album }
-                    val latest = history?.firstOrNull { it.entry.albumRelativePath == album.path }
-                    Row(
-                        Modifier.fillMaxWidth().toggleable(
-                            value = checked, enabled = !working, role = Role.Checkbox
-                        ) { selected = if (it) selected + album.path else selected - album.path }
-                            .padding(horizontal = CARD_PADDING_DP.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Checkbox(checked = checked, onCheckedChange = null, enabled = !working)
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            // 앨범 제목은 카드·목록 제목 스펙(나눔바른고딕 13sp SemiBold)을 쓴다.
-                            Text(album.name, color = Ink, style = SectionTitleStyle)
-                            val bytes = plan?.let { " · ${formatBytes(it.totalBytes)}" }.orEmpty()
-                            // .zip · N장 부제는 작고 연하게 줄이고, 줄 말 앞에 작은 folder-archive 아이콘을 붙인다.
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                LucideIcon("folder-archive", Modifier.size(14.dp), color = Muted)
-                                Text(
-                                    "${album.zipName} · ${album.photoUris.size}장$bytes",
-                                    color = Muted, fontSize = 12.sp
-                                )
-                            }
-                            if (latest != null) {
-                                val unchanged = latest.uri != null && plan?.signature == latest.entry.contentSignature
-                                val suffix = when {
-                                    latest.uri == null -> " · 파일 없음"
-                                    unchanged -> " · 변경 없음"
-                                    else -> ""
+            val albumListState = rememberLazyListState()
+            FastScrollFrame(
+                target = rememberFastScrollTarget(albumListState),
+                modifier = Modifier.weight(1f)
+            ) {
+                LazyColumn(
+                    state = albumListState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (albums.isEmpty()) {
+                        item { Text("백업할 편집 앨범이 없습니다.", Modifier.padding(16.dp)) }
+                    }
+                    items(albums, key = { it.path }) { album ->
+                        val checked = album.path in selected
+                        val plan = plans[album.path]?.takeIf { it.album == album }
+                        val latest = history?.firstOrNull { it.entry.albumRelativePath == album.path }
+                        Row(
+                            Modifier.fillMaxWidth().toggleable(
+                                value = checked, enabled = !working, role = Role.Checkbox
+                            ) { selected = if (it) selected + album.path else selected - album.path }
+                                .padding(horizontal = CARD_PADDING_DP.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Checkbox(checked = checked, onCheckedChange = null, enabled = !working)
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                // 앨범 제목은 카드·목록 제목 스펙(나눔바른고딕 13sp SemiBold)을 쓴다.
+                                Text(album.name, color = Ink, style = SectionTitleStyle)
+                                val bytes = plan?.let { " · ${formatBytes(it.totalBytes)}" }.orEmpty()
+                                // .zip · N장 부제는 작고 연하게 줄이고, 줄 말 앞에 작은 folder-archive 아이콘을 붙인다.
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    LucideIcon("folder-archive", Modifier.size(14.dp), color = Muted)
+                                    Text(
+                                        "${album.zipName} · ${album.photoUris.size}장$bytes",
+                                        color = Muted, fontSize = 12.sp
+                                    )
                                 }
-                                Text(
-                                    "마지막 백업 ${formatDate(latest.entry.backedUpAt)}$suffix",
-                                    color = Muted, fontSize = 11.5.sp
-                                )
+                                if (latest != null) {
+                                    val unchanged = latest.uri != null && plan?.signature == latest.entry.contentSignature
+                                    val suffix = when {
+                                        latest.uri == null -> " · 파일 없음"
+                                        unchanged -> " · 변경 없음"
+                                        else -> ""
+                                    }
+                                    Text(
+                                        "마지막 백업 ${formatDate(latest.entry.backedUpAt)}$suffix",
+                                        color = Muted, fontSize = 11.5.sp
+                                    )
+                                }
                             }
                         }
+                        HorizontalDivider()
                     }
-                    HorizontalDivider()
+                    items(messages) { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
                 }
-                items(messages) { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
             }
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 progress?.let { value ->
@@ -287,49 +298,58 @@ private fun BackupHistoryList(
     open: (HistoryItem, Boolean) -> Unit,
     messages: List<String>
 ) {
-    LazyColumn(Modifier.fillMaxSize()) {
-        when {
-            historyError -> item {
-                TextButton(onClick = retry) { Text("백업 이력을 읽지 못했습니다. 다시 확인") }
-            }
-            history == null -> item { Text("백업 이력을 불러오는 중입니다.", Modifier.padding(16.dp)) }
-            history.isEmpty() -> item { Text("백업 이력이 없습니다.", Modifier.padding(16.dp)) }
-            else -> items(history, key = { it.entry.id }) { item ->
-                val entry = item.entry
-                val hasFile = item.uri != null
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = CARD_PADDING_DP.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // 왼쪽 옆: 백업 만들기 탭의 체크박스 자리(48dp 슬롭)와 가로 위치를 맞추고,
-                    // 18.dp~20.dp 상태 아이콘을 세로 가운데에 둔다.
-                    //  ZIP 남아 있음 = archive(올리브 Accent), ZIP 손실 = archive-x(회색 Muted).
-                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                        LucideIcon(
-                            backupHistoryStatusIcon(hasFile),
-                            Modifier.size(20.dp),
-                            color = if (hasFile) Accent else Muted
-                        )
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(entry.zipFileName, color = Ink, style = SectionTitleStyle)
-                        Text(
-                            "${formatDate(entry.backedUpAt)} · ${entry.photoCount}장 · ${formatBytes(entry.totalSizeBytes)}",
-                            color = Muted, fontSize = 12.sp
-                        )
-                        if (hasFile) {
-                            Row {
-                                TextButton(onClick = { open(item, false) }) { Text("열기") }
-                                TextButton(onClick = { open(item, true) }) { Text("공유") }
+    val listState = rememberLazyListState()
+    FastScrollFrame(
+        target = rememberFastScrollTarget(listState),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            when {
+                historyError -> item {
+                    TextButton(onClick = retry) { Text("백업 이력을 읽지 못했습니다. 다시 확인") }
+                }
+                history == null -> item { Text("백업 이력을 불러오는 중입니다.", Modifier.padding(16.dp)) }
+                history.isEmpty() -> item { Text("백업 이력이 없습니다.", Modifier.padding(16.dp)) }
+                else -> items(history, key = { it.entry.id }) { item ->
+                    val entry = item.entry
+                    val hasFile = item.uri != null
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = CARD_PADDING_DP.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // 왼쪽 옆: 백업 만들기 탭의 체크박스 자리(48dp 슬롭)와 가로 위치를 맞추고,
+                        // 18.dp~20.dp 상태 아이콘을 세로 가운데에 둔다.
+                        //  ZIP 남아 있음 = archive(올리브 Accent), ZIP 손실 = archive-x(회색 Muted).
+                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                            LucideIcon(
+                                backupHistoryStatusIcon(hasFile),
+                                Modifier.size(20.dp),
+                                color = if (hasFile) Accent else Muted
+                            )
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(entry.zipFileName, color = Ink, style = SectionTitleStyle)
+                            Text(
+                                "${formatDate(entry.backedUpAt)} · ${entry.photoCount}장 · ${formatBytes(entry.totalSizeBytes)}",
+                                color = Muted, fontSize = 12.sp
+                            )
+                            if (hasFile) {
+                                Row {
+                                    TextButton(onClick = { open(item, false) }) { Text("열기") }
+                                    TextButton(onClick = { open(item, true) }) { Text("공유") }
+                                }
                             }
                         }
                     }
+                    HorizontalDivider()
                 }
-                HorizontalDivider()
             }
+            items(messages) { Text(it, Modifier.padding(16.dp)) }
         }
-        items(messages) { Text(it, Modifier.padding(16.dp)) }
     }
 }
 

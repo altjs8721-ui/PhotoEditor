@@ -3914,3 +3914,101 @@ AlbumPhotoViewer에서 사진 정보(앨범명 / 해상도·용량)가 Horizonta
 6) 2차 필터를 눌러도 배경 박스나 밑줄이 생기지 않고 글자·아이콘 색만 바뀌는지
 7) 1차 탭이나 2차 탭 줄을 길게 누른 채 아래로 끌어도 엉뚱한 카드가 선택되지 않는지
 8) 복원된 항목 화면(복원 후 바로보기)의 탭·필터는 예전 칩 모양 그대로인지
+
+[2026-12-06 전 화면 패스트 스크롤바 — 오른쪽 알약 핸들 · 상대 이동 드래그]
+============================================================
+
+1) 무엇을 고쳤나
+
+스크롤되는 모든 목록·그리드 화면 오른쪽 가장자리에, 잡아서 끌 수 있는 패스트 스크롤바
+(`FastScrollbar.kt`)를 붙였다. 사진이 수백 장일 때 오른쪽 핸들을 잡고 위아래로 쭉 밀어
+원하는 위치로 바로 이동한다.
+
+- 적용 화면(목록이 스크롤되는 곳 전부)
+  · 갤러리 사진 보기(날짜별 벤토 그리드, `GalleryBentoGrid`)
+  · 편집한 사진 앨범 목록(`editAlbums`)
+  · 용량 조절 앨범 목록(`uploadAlbums`)
+  · 앨범 상세(편집 앨범·용량 조절 앨범이 같은 `albumPhotos` 화면을 쓴다, `BentoPhotoGrid`)
+  · 휴지통 목록(`trash`, 앨범 카드 + 낱장 사진 6열 그리드)
+  · 휴지통 앨범 상세(`trashAlbumPhotos`)
+  · 복원된 항목 화면(`restoredPreview`)
+  · 백업 만들기 목록과 백업 이력 목록(`BackupScreen`)
+  · 표시할 폴더 선택(`visibleFolders`)
+- 홈은 4×4 고정 배치라 스크롤이 없어 그대로 두었다.
+
+- 모양
+  · 날짜 말풍선은 띄우지 않고 오른쪽 가장자리 알약형 핸들(폭 6dp, 오른쪽 끝에서 4dp)만 그린다.
+  · 평소에는 `SurfaceWarm`(반투명 92%) + `Accent` 38% 테두리, 드래그 중에는 `Accent`로 진해진다.
+  · 핸들 높이는 화면에 보이는 비율만큼이고, 최소 40dp(36~44dp 규격 안)보다 작아지지 않는다.
+  · 한 화면에 항목이 다 들어와 스크롤할 것이 없으면 그리지도, 터치도 받지 않는다.
+
+2) 방법
+
+- 표시 규칙
+  · 평소 숨김 → 스크롤(끌기·플링)이나 핸들 드래그가 시작되면 바로 나타난다(140ms 페이드인).
+  · 스크롤·드래그가 멈추고 1,000ms(900~1,100ms 규격) 뒤 320ms 동안 부드럽게 사라진다.
+  · 진행률이 바뀔 때마다(`snapshotFlow`) 사라지는 시계를 처음부터 다시 잰다. 화면에 처음
+    들어올 때는 핸들을 띄우지 않는다(첫 값은 버린다).
+  · 하단 선택 바가 목록 위에 떠 있는 휴지통·휴지통 앨범 상세에서는 `bottomInset = 112dp`를
+    주어 핸들 트랙이 바를 넘지 않게 했다. 갤러리·앨범 상세·용량 조절의 선택 바는 Scaffold
+    bottomBar라 목록 높이 자체가 줄어들므로 따로 넣지 않았다.
+
+- 부드러운 드래그 감도(핵심)
+  · 핸들을 잡은 순간의 위치를 기준으로 손가락의 세로 이동량(deltaY)만큼만 진행률을 옮긴다.
+    터치 지점으로 핸들이 홱 점프하지 않는다.
+  · 진행률 ↔ 스크롤: `LazyListState`/`LazyGridState`의 `totalItemsCount`와 지금 보이는 항목의
+    인덱스·크기·오프셋으로 전체 길이를 가늠해 0f..1f 진행률과 최대 이동 거리를 구하고,
+    드래그 중에는 `deltaY / (트랙 - 핸들) × 최대 이동 거리`만큼 `dispatchRawDelta`로 즉시
+    스크롤한다(별도 코루틴·애니메이션 없이 손가락을 그대로 따라온다).
+  · 계산은 순수 함수 4개로 나눠 단위 테스트가 같은 식을 검사한다:
+    `fastScrollMetrics`(진행률·최대 거리), `fastScrollThumbHeightPx`(핸들 높이),
+    `fastScrollThumbTopPx`(핸들 위치), `fastScrollFractionAfterDrag`·`fastScrollScrollStepPx`
+    (델타 반영).
+
+- 제스처 충돌 방지
+  · 목록을 `FastScrollFrame`(Box)으로 감싸고, 그 Box의 `pointerInput`을 넘겨받은 modifier보다
+    체인 앞(바깥)에 두어 Initial 패스에서 그리드보다 먼저 판단한다.
+  · 오른쪽 32dp 안에서 시작했고, 핸들 위아래 20dp 여유 안을 눌렀고, 핸들이 보이는 중일 때만
+    down을 소비하고 드래그를 가져간다. 그 밖의 가장자리 터치는 소비하지 않으므로 사진 탭,
+    길게 눌러 범위 선택(`dragRangeSelect`), 스크롤이 그대로 동작한다.
+  · 핸들은 그림만 그리고 터치는 받지 않는다(`Canvas`).
+
+3) 수정 파일
+
+- app/src/main/java/com/photoeditor/app/FastScrollbar.kt — 새 파일. 계산 순수 함수 5개,
+  `FastScrollMetrics`/`FastScrollTarget`, `rememberFastScrollTarget`(리스트·그리드),
+  `FastScrollFrame`, 알약 핸들 그리기.
+- app/src/main/java/com/photoeditor/app/DesignSpec.kt — 스크롤바 규격 상수 8개 추가
+  (터치 32dp / 여유 20dp / 핸들 폭 6dp / 끝 간격 4dp / 최소 높이 40dp /
+  숨김 1,000ms / 페이드인 140ms / 페이드아웃 320ms).
+- app/src/main/java/com/photoeditor/app/MainActivity.kt — 갤러리·앨범 목록·앨범 상세·
+  휴지통·휴지통 앨범 상세·복원된 항목·표시할 폴더의 목록을 `FastScrollFrame`으로 감쌈.
+  `BentoPhotoGrid`/`GalleryBentoGrid`는 컴포저블 안에서 감싸 호출부는 그대로 둠.
+- app/src/main/java/com/photoeditor/app/BackupScreen.kt — 백업 만들기·백업 이력 목록에 적용.
+- app/src/test/java/com/photoeditor/app/FastScrollbarTest.kt — 새 파일. 11개 검사
+  (0개/소량 숨김, 시작·중간·오프셋 진행률, 0..1 클램프, 핸들 높이·최소 높이, 핸들 위치,
+  델타 드래그, 스크롤 비율, 규격 상수).
+
+4) 검증 (2026-12-06, 이 작업 환경)
+
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest --max-workers=1
+  -Pandroid.builder.sdkDownload=false` → BUILD SUCCESSFUL. 전체 376개 중 실패 0.
+  (FastScrollbarTest 11개 추가)
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug --max-workers=1
+  -Pandroid.builder.sdkDownload=false` → BUILD SUCCESSFUL.
+  APK: app/build/outputs/apk/debug/app-debug.apk
+
+5) 실기기(갤럭시) 확인 항목
+
+1) 갤러리에서 사진을 위아래로 스크롤하면 오른쪽 끝에 알약 핸들이 바로 나타나고, 손을 뗀 뒤
+   약 1초 있다가 부드럽게 사라지는지(그 사이 다시 스크롤하면 사라지지 않는지)
+2) 핸들을 잡고 위아래로 끌 때 핸들이 손가락을 부드럽게 따라오고, 잡자마자 손가락 쪽으로
+   핸들이 홱 튀지 않는지
+3) 핸들을 맨 위/맨 아래까지 끌면 목록이 처음/마지막으로 끝까지 가고 더 이상 흔들리지 않는지
+4) 사진이 한 화면에 다 들어오는 짧은 앨범에서는 핸들이 아예 보이지 않는지
+5) 핸들이 아닌 오른쪽 가장자리를 짧게 누르면 사진이 그대로 선택되는지, 길게 눌러 아래로
+   끌면 범위 선택이 그대로 되는지(스크롤바와 부딪히지 않는지)
+6) 휴지통·휴지통 앨범 상세에서 항목을 골라 하단 선택 바가 뜨면 핸들이 바 위에서 멈추는지
+7) 앨범 목록(편집한 사진·용량 조절), 앨범 상세, 복원된 항목, 백업(만들기·이력), 표시할 폴더
+   선택에서도 1)~5)가 똑같이 동작하는지
+8) 백업이 진행 중일 때(하단 진행 바) 핸들을 잡아도 화면이 튀지 않는지

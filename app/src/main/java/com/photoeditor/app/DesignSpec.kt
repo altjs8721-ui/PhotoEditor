@@ -95,3 +95,38 @@ internal val SectionTitleStyle = TextStyle(
     fontSize = TITLE_SP.sp,
     fontWeight = FontWeight.SemiBold
 )
+
+/**
+ * 패스트 스크롤바 규격.
+ *
+ * - 오른쪽 가장자리 터치 영역: [FAST_SCROLL_TOUCH_WIDTH_DP]dp 폭, 핸들 위아래로
+ *   [FAST_SCROLL_TOUCH_MARGIN_DP]dp 여유
+ * - 핸들(알약): 폭 [FAST_SCROLL_HANDLE_WIDTH_DP]dp, 오른쪽 끝에서 [FAST_SCROLL_HANDLE_END_DP]dp 떨어짐,
+ *   최소 높이 [FAST_SCROLL_MIN_THUMB_HEIGHT_DP]dp
+ * - 표시: 멈춘 뒤 [FAST_SCROLLBAR_HIDE_DELAY_MS]ms 뒤 페이드아웃,
+ *   나타날 때 [FAST_SCROLLBAR_FADE_IN_MS]ms / 사라질 때 [FAST_SCROLLBAR_FADE_OUT_MS]ms
+ */
+
+/** 패스트 스크롤바 터치 영역 폭(dp). */
+internal const val FAST_SCROLL_TOUCH_WIDTH_DP = 32f
+
+/** 핸들 위아래 터치 여유(dp). */
+internal const val FAST_SCROLL_TOUCH_MARGIN_DP = 20f
+
+/** 핸들 알약 폭(dp). */
+internal const val FAST_SCROLL_HANDLE_WIDTH_DP = 6f
+
+/** 핸들과 화면 오른쪽 끝 사이 간격(dp). */
+internal const val FAST_SCROLL_HANDLE_END_DP = 4f
+
+/** 핸들 최소 높이(dp). 짧은 목록에서도 잡기 좋은 크기를 보장한다. */
+internal const val FAST_SCROLL_MIN_THUMB_HEIGHT_DP = 40f
+
+/** 스크롤·드래그가 멈춘 뒤 핸들이 사라지기까지 기다리는 시간(ms). */
+internal const val FAST_SCROLLBAR_HIDE_DELAY_MS = 1000L
+
+/** 핸들이 나타나는 시간(ms). */
+internal const val FAST_SCROLLBAR_FADE_IN_MS = 140
+
+/** 핸들이 사라지는 시간(ms). */
+internal const val FAST_SCROLLBAR_FADE_OUT_MS = 320

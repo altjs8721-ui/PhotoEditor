@@ -2820,27 +2820,36 @@ private fun PhotoEditorApp() {
                                     Text("표시할 폴더가 없어요.", color = Muted, fontSize = 14.sp)
                                 }
                             } else {
-                                androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize()) {
-                                    items(availableFolders.size) { index ->
-                                        val folder = availableFolders[index]
-                                        val checked = folder in visibleFolders
-                                        Row(Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Checkbox,
-                                            onValueChange = { toggleVisibleFolder(folder) }).padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                            LucideIcon("folder", Modifier.size(24.dp))
-                                            Column(Modifier.weight(1f).semantics { contentDescription = folder },
-                                                verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(
-                                                    folder.substringAfterLast('/').ifBlank { folder },
-                                                    color = Ink, style = SectionTitleStyle
-                                                )
-                                                Text(folder, color = Muted, fontSize = 12.sp)
+                                val folderListState = rememberLazyListState()
+                                FastScrollFrame(
+                                    target = rememberFastScrollTarget(folderListState),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    androidx.compose.foundation.lazy.LazyColumn(
+                                        state = folderListState,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        items(availableFolders.size) { index ->
+                                            val folder = availableFolders[index]
+                                            val checked = folder in visibleFolders
+                                            Row(Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Checkbox,
+                                                onValueChange = { toggleVisibleFolder(folder) }).padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                LucideIcon("folder", Modifier.size(24.dp))
+                                                Column(Modifier.weight(1f).semantics { contentDescription = folder },
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Text(
+                                                        folder.substringAfterLast('/').ifBlank { folder },
+                                                        color = Ink, style = SectionTitleStyle
+                                                    )
+                                                    Text(folder, color = Muted, fontSize = 12.sp)
+                                                }
+                                                Text("${galleryFolderCounts[folder] ?: 0}장", color = Muted, fontSize = 13.sp)
+                                                Checkbox(checked = checked, onCheckedChange = null)
                                             }
-                                            Text("${galleryFolderCounts[folder] ?: 0}장", color = Muted, fontSize = 13.sp)
-                                            Checkbox(checked = checked, onCheckedChange = null)
+                                            Box(Modifier.fillMaxWidth().height(1.dp).background(LineWarm))
                                         }
-                                        Box(Modifier.fillMaxWidth().height(1.dp).background(LineWarm))
                                     }
                                 }
                             }
@@ -3151,103 +3160,109 @@ private fun PhotoEditorApp() {
                                 bottomInsetPx = { 0f },
                                 scrollBy = { dy -> albumGridState.scrollBy(dy) }
                             )
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(2),
-                                state = albumGridState,
-                                modifier = Modifier.fillMaxSize().dragRangeSelect(albumDrag),
-                                horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp),
-                                verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)
+                            val albumScrollTarget = rememberFastScrollTarget(albumGridState)
+                            FastScrollFrame(
+                                target = albumScrollTarget,
+                                modifier = Modifier.fillMaxSize()
                             ) {
-                                items(albums.size, key = { albums[it].relativePath }, span = { index ->
-                                    androidx.compose.foundation.lazy.grid.GridItemSpan(if (index % 3 == 0) 2 else 1)
-                                }) { index ->
-                                    val album = albums[index]
-                                    val wide = index % 3 == 0
-                                    val isAlbumSelected = album.relativePath in selectedAlbumPaths
-                                    Column(
-                                        Modifier.fillMaxWidth().clip(RoundedCornerShape(CARD_CORNER_DP.dp))
-                                            .background(if (isAlbumSelected) AccentSoft else SurfaceWarm)
-                                            .pointerInput(album.relativePath, albumManagementMode) {
-                                                // 길게 누르기·드래그 선택은 그리드 전체 제스처가 맡는다.
-                                                detectTapGestures(
-                                                    onTap = {
-                                                        if ((screen == "editAlbums" || screen == "uploadAlbums") && albumManagementMode) {
-                                                            if (album.relativePath in selectedAlbumPaths) selectedAlbumPaths.remove(album.relativePath)
-                                                            else selectedAlbumPaths.add(album.relativePath)
-                                                            if (selectedAlbumPaths.isEmpty()) albumManagementMode = false
-                                                        } else {
-                                                            albumSelectedUris.clear()
-                                                            activeAlbum = album
-                                                            screen = "albumPhotos"
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(2),
+                                    state = albumGridState,
+                                    modifier = Modifier.fillMaxSize().dragRangeSelect(albumDrag),
+                                    horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp),
+                                    verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)
+                                ) {
+                                    items(albums.size, key = { albums[it].relativePath }, span = { index ->
+                                        androidx.compose.foundation.lazy.grid.GridItemSpan(if (index % 3 == 0) 2 else 1)
+                                    }) { index ->
+                                        val album = albums[index]
+                                        val wide = index % 3 == 0
+                                        val isAlbumSelected = album.relativePath in selectedAlbumPaths
+                                        Column(
+                                            Modifier.fillMaxWidth().clip(RoundedCornerShape(CARD_CORNER_DP.dp))
+                                                .background(if (isAlbumSelected) AccentSoft else SurfaceWarm)
+                                                .pointerInput(album.relativePath, albumManagementMode) {
+                                                    // 길게 누르기·드래그 선택은 그리드 전체 제스처가 맡는다.
+                                                    detectTapGestures(
+                                                        onTap = {
+                                                            if ((screen == "editAlbums" || screen == "uploadAlbums") && albumManagementMode) {
+                                                                if (album.relativePath in selectedAlbumPaths) selectedAlbumPaths.remove(album.relativePath)
+                                                                else selectedAlbumPaths.add(album.relativePath)
+                                                                if (selectedAlbumPaths.isEmpty()) albumManagementMode = false
+                                                            } else {
+                                                                albumSelectedUris.clear()
+                                                                activeAlbum = album
+                                                                screen = "albumPhotos"
+                                                            }
                                                         }
-                                                    }
-                                                )
+                                                    )
+                                                }
+                                                .padding(CARD_PADDING_DP.dp),
+                                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                                        ) {
+                                            val resizeState = if (screen == "uploadAlbums") {
+                                                remember(album.relativePath, resizeStateVersion) {
+                                                    resizeStateStore.stateOf(album.relativePath)
+                                                }
+                                            } else {
+                                                ResizeAlbumState()
                                             }
-                                            .padding(CARD_PADDING_DP.dp),
-                                        verticalArrangement = Arrangement.spacedBy(7.dp)
-                                    ) {
-                                        val resizeState = if (screen == "uploadAlbums") {
-                                            remember(album.relativePath, resizeStateVersion) {
-                                                resizeStateStore.stateOf(album.relativePath)
-                                            }
-                                        } else {
-                                            ResizeAlbumState()
-                                        }
-                                        // 썸네일 오른쪽 아래에 장수 칩을 띄우고, 썸네일 아래 "N장" 글자 줄은 없앴다.
-                                        Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 1.8f else 1f)) {
-                                            BentoAlbumCover(album.photos, Modifier.matchParentSize())
-                                            Text(
-                                                "${album.photos.size}장",
-                                                modifier = Modifier.align(Alignment.BottomEnd)
-                                                    .padding(6.dp)
-                                                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(50))
-                                                    .padding(horizontal = 6.dp, vertical = 1.dp),
-                                                color = Color.White,
-                                                fontSize = 11.sp
-                                            )
-                                        }
-                                        if (screen == "uploadAlbums") {
-                                            // 제목 바로 앞 scaling 아이콘: 압축 전에는 연한 회색, 압축을 마치면 진한 올리브색.
-                                            Row(verticalAlignment = Alignment.Top) {
-                                                LucideIcon(
-                                                    "scaling",
-                                                    Modifier.padding(top = 2.dp).size(15.dp),
-                                                    color = if (resizeState.compressed) {
-                                                        Accent
-                                                    } else {
-                                                        Muted.copy(alpha = 0.4f)
-                                                    }
-                                                )
+                                            // 썸네일 오른쪽 아래에 장수 칩을 띄우고, 썸네일 아래 "N장" 글자 줄은 없앴다.
+                                            Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 1.8f else 1f)) {
+                                                BentoAlbumCover(album.photos, Modifier.matchParentSize())
                                                 Text(
-                                                    album.name,
-                                                    modifier = Modifier.padding(start = 5.dp).weight(1f, fill = false),
-                                                    color = Ink,
-                                                    style = SectionTitleStyle
+                                                    "${album.photos.size}장",
+                                                    modifier = Modifier.align(Alignment.BottomEnd)
+                                                        .padding(6.dp)
+                                                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                                                    color = Color.White,
+                                                    fontSize = 11.sp
                                                 )
                                             }
-                                            // 제목 아래 칩: 압축 전에는 지금 용량, 압축을 마치면 "압축 전 → 지금".
-                                            val albumTotalBytes = album.photos.sumOf { it.sizeBytes }
-                                            val sizeLabel = resizeAlbumSizeChipLabel(resizeState, albumTotalBytes)
-                                            if (sizeLabel != null) {
-                                                Text(
-                                                    sizeLabel,
-                                                    modifier = Modifier
-                                                        .background(
-                                                            if (resizeState.compressed) AccentSoft else SurfaceMuted,
-                                                            RoundedCornerShape(50)
-                                                        )
-                                                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                                                    color = if (resizeState.compressed) Accent else Muted,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = if (resizeState.compressed) {
-                                                        FontWeight.SemiBold
-                                                    } else {
-                                                        FontWeight.Normal
-                                                    }
-                                                )
+                                            if (screen == "uploadAlbums") {
+                                                // 제목 바로 앞 scaling 아이콘: 압축 전에는 연한 회색, 압축을 마치면 진한 올리브색.
+                                                Row(verticalAlignment = Alignment.Top) {
+                                                    LucideIcon(
+                                                        "scaling",
+                                                        Modifier.padding(top = 2.dp).size(15.dp),
+                                                        color = if (resizeState.compressed) {
+                                                            Accent
+                                                        } else {
+                                                            Muted.copy(alpha = 0.4f)
+                                                        }
+                                                    )
+                                                    Text(
+                                                        album.name,
+                                                        modifier = Modifier.padding(start = 5.dp).weight(1f, fill = false),
+                                                        color = Ink,
+                                                        style = SectionTitleStyle
+                                                    )
+                                                }
+                                                // 제목 아래 칩: 압축 전에는 지금 용량, 압축을 마치면 "압축 전 → 지금".
+                                                val albumTotalBytes = album.photos.sumOf { it.sizeBytes }
+                                                val sizeLabel = resizeAlbumSizeChipLabel(resizeState, albumTotalBytes)
+                                                if (sizeLabel != null) {
+                                                    Text(
+                                                        sizeLabel,
+                                                        modifier = Modifier
+                                                            .background(
+                                                                if (resizeState.compressed) AccentSoft else SurfaceMuted,
+                                                                RoundedCornerShape(50)
+                                                            )
+                                                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                                                        color = if (resizeState.compressed) Accent else Muted,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = if (resizeState.compressed) {
+                                                            FontWeight.SemiBold
+                                                        } else {
+                                                            FontWeight.Normal
+                                                        }
+                                                    )
+                                                }
+                                            } else {
+                                                Text(album.name, color = Ink, style = SectionTitleStyle)
                                             }
-                                        } else {
-                                            Text(album.name, color = Ink, style = SectionTitleStyle)
                                         }
                                     }
                                 }
@@ -3450,26 +3465,32 @@ private fun PhotoEditorApp() {
                                         }
                                     }
                                     Spacer(Modifier.height(8.dp))
-                                    LazyVerticalGrid(
-                                        columns = GridCells.Fixed(3),
-                                        state = trashAlbumGridState,
-                                        modifier = Modifier.weight(1f).fillMaxWidth().dragRangeSelect(trashAlbumDrag),
-                                        contentPadding = PaddingValues(bottom = if (albumSelection.isNotEmpty()) 112.dp else 8.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp),
-                                        verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)
+                                    FastScrollFrame(
+                                        target = rememberFastScrollTarget(trashAlbumGridState),
+                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        bottomInset = if (albumSelection.isNotEmpty()) 112.dp else 0.dp
                                     ) {
-                                        items(album.photos, key = { it.uri.toString() }) { photo ->
-                                            TrashPhotoCard(
-                                                photo, Modifier.fillMaxWidth(),
-                                                selected = photo.uri in albumSelection,
-                                                selectionMode = albumSelection.isNotEmpty(),
-                                                onSelect = { toggleTrashSelection(listOf(photo.uri)) },
-                                                onOpen = {
-                                                    selectedTrashPhoto = photo
-                                                    showTrashPhotoDialog = true
-                                                }
-                                            )
-                                        }
+                                        LazyVerticalGrid(
+                                            columns = GridCells.Fixed(3),
+                                            state = trashAlbumGridState,
+                                            modifier = Modifier.fillMaxSize().dragRangeSelect(trashAlbumDrag),
+                                            contentPadding = PaddingValues(bottom = if (albumSelection.isNotEmpty()) 112.dp else 8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp),
+                                            verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)
+                                        ) {
+                                            items(album.photos, key = { it.uri.toString() }) { photo ->
+                                                TrashPhotoCard(
+                                                    photo, Modifier.fillMaxWidth(),
+                                                    selected = photo.uri in albumSelection,
+                                                    selectionMode = albumSelection.isNotEmpty(),
+                                                    onSelect = { toggleTrashSelection(listOf(photo.uri)) },
+                                                    onOpen = {
+                                                        selectedTrashPhoto = photo
+                                                        showTrashPhotoDialog = true
+                                                    }
+                                                )
+                                            }
+                                    }
                                     }
                                 }
                                 if (albumSelection.isNotEmpty()) {
@@ -4223,69 +4244,75 @@ private fun TrashScreenContent(
             )
 
             Box(Modifier.fillMaxSize()) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(6),
-                    state = trashGridState,
-                    modifier = Modifier.fillMaxSize().dragRangeSelect(trashDrag),
-                    contentPadding = PaddingValues(bottom = if (selectionMode) 112.dp else 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp),
-                    verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)
+                FastScrollFrame(
+                    target = rememberFastScrollTarget(trashGridState),
+                    modifier = Modifier.fillMaxSize(),
+                    bottomInset = if (selectionMode) 112.dp else 0.dp
                 ) {
-                    // 1차 탭과 2차 탭 영역을 한 덩어리로 묶어, 그리드의 카드 간격이 사이에 끼어들지 않게 한다.
-                    // 두 탭 사이 간격 2dp와 2차 영역 32dp는 헤더 안에서 정해진다.
-                    item(key = "trash-header", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(6) }) {
-                        TrashTabsHeader(
-                            selectedTab = selectedTab,
-                            subFilter = subFilter,
-                            onTabChange = onTabChange,
-                            onSubFilterChange = onSubFilterChange
-                        )
-                    }
-                    // 본문 섹션 제목("앨범 N개" / "사진 N장") 없이 카드와 그리드가 바로 이어진다.
-                    // 빈 안내는 해당 탭을 직접 골랐을 때만 보여 준다.
-                    if (selectedTab == "albums" && albums.isEmpty()) {
-                        item(key = "trash-empty-albums", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(6) }) {
-                            Text("휴지통에 보관된 앨범이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(6),
+                        state = trashGridState,
+                        modifier = Modifier.fillMaxSize().dragRangeSelect(trashDrag),
+                        contentPadding = PaddingValues(bottom = if (selectionMode) 112.dp else 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp),
+                        verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)
+                    ) {
+                        // 1차 탭과 2차 탭 영역을 한 덩어리로 묶어, 그리드의 카드 간격이 사이에 끼어들지 않게 한다.
+                        // 두 탭 사이 간격 2dp와 2차 영역 32dp는 헤더 안에서 정해진다.
+                        item(key = "trash-header", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(6) }) {
+                            TrashTabsHeader(
+                                selectedTab = selectedTab,
+                                subFilter = subFilter,
+                                onTabChange = onTabChange,
+                                onSubFilterChange = onSubFilterChange
+                            )
                         }
-                    }
-
-                    items(
-                        count = cards.size,
-                        key = { cards[it].key },
-                        span = { index -> androidx.compose.foundation.lazy.grid.GridItemSpan(cards[index].span) }
-                    ) { index ->
-                        when (val card = cards[index]) {
-                            is TrashGridCard.Album -> {
-                                val album = card.album
-                                TrashAlbumCard(
-                                    album, Modifier.fillMaxWidth(), wide = card.wide,
-                                    selected = album.photos.all { it.uri in selectedUris },
-                                    onSelect = { toggleUris(album.photos.map { it.uri }) },
-                                    onOpen = {
-                                        if (selectionMode) toggleUris(album.photos.map { it.uri })
-                                        else onOpenAlbum(album)
-                                    }
-                                )
-                            }
-                            is TrashGridCard.Photo -> {
-                                val photo = card.photo
-                                TrashPhotoCard(
-                                    photo, Modifier.fillMaxWidth(),
-                                    selected = photo.uri in selectedUris,
-                                    selectionMode = selectionMode,
-                                    onSelect = { toggleUris(listOf(photo.uri)) },
-                                    onOpen = {
-                                        if (selectionMode) toggleUris(listOf(photo.uri))
-                                        else onOpenPhoto(photo)
-                                    }
-                                )
+                        // 본문 섹션 제목("앨범 N개" / "사진 N장") 없이 카드와 그리드가 바로 이어진다.
+                        // 빈 안내는 해당 탭을 직접 골랐을 때만 보여 준다.
+                        if (selectedTab == "albums" && albums.isEmpty()) {
+                            item(key = "trash-empty-albums", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(6) }) {
+                                Text("휴지통에 보관된 앨범이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
                             }
                         }
-                    }
 
-                    if (selectedTab == "photos" && photos.isEmpty()) {
-                        item(key = "trash-empty-photos", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(6) }) {
-                            Text("휴지통에 보관된 사진이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                        items(
+                            count = cards.size,
+                            key = { cards[it].key },
+                            span = { index -> androidx.compose.foundation.lazy.grid.GridItemSpan(cards[index].span) }
+                        ) { index ->
+                            when (val card = cards[index]) {
+                                is TrashGridCard.Album -> {
+                                    val album = card.album
+                                    TrashAlbumCard(
+                                        album, Modifier.fillMaxWidth(), wide = card.wide,
+                                        selected = album.photos.all { it.uri in selectedUris },
+                                        onSelect = { toggleUris(album.photos.map { it.uri }) },
+                                        onOpen = {
+                                            if (selectionMode) toggleUris(album.photos.map { it.uri })
+                                            else onOpenAlbum(album)
+                                        }
+                                    )
+                                }
+                                is TrashGridCard.Photo -> {
+                                    val photo = card.photo
+                                    TrashPhotoCard(
+                                        photo, Modifier.fillMaxWidth(),
+                                        selected = photo.uri in selectedUris,
+                                        selectionMode = selectionMode,
+                                        onSelect = { toggleUris(listOf(photo.uri)) },
+                                        onOpen = {
+                                            if (selectionMode) toggleUris(listOf(photo.uri))
+                                            else onOpenPhoto(photo)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (selectedTab == "photos" && photos.isEmpty()) {
+                            item(key = "trash-empty-photos", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(6) }) {
+                                Text("휴지통에 보관된 사진이 없어요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                            }
                         }
                     }
                 }
@@ -4389,21 +4416,27 @@ private fun RestoredPreviewContent(
                 )
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp),
-                contentPadding = PaddingValues(bottom = 16.dp)
+            val restoredListState = rememberLazyListState()
+            FastScrollFrame(
+                target = rememberFastScrollTarget(restoredListState),
+                modifier = Modifier.fillMaxSize()
             ) {
-                visibleLocations.forEach { location ->
-                    item(key = location.relativePath.ifBlank { "gallery" }) {
-                        Column(verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)) {
-                            RestoredLocationHeader(location, onOpen = { onOpenLocation(location) })
-                            location.photos.chunked(3).forEach { rowPhotos ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)) {
-                                    rowPhotos.forEach { photo ->
-                                        RestoredPhotoTile(photo, Modifier.weight(1f)) { onOpenPhoto(photo) }
+                LazyColumn(
+                    state = restoredListState,
+                    verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    visibleLocations.forEach { location ->
+                        item(key = location.relativePath.ifBlank { "gallery" }) {
+                            Column(verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)) {
+                                RestoredLocationHeader(location, onOpen = { onOpenLocation(location) })
+                                location.photos.chunked(3).forEach { rowPhotos ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)) {
+                                        rowPhotos.forEach { photo ->
+                                            RestoredPhotoTile(photo, Modifier.weight(1f)) { onOpenPhoto(photo) }
+                                        }
+                                        repeat(3 - rowPhotos.size) { Spacer(Modifier.weight(1f)) }
                                     }
-                                    repeat(3 - rowPhotos.size) { Spacer(Modifier.weight(1f)) }
                                 }
                             }
                         }
@@ -5070,15 +5103,18 @@ private fun BentoPhotoGrid(
     onPhotoTap: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    LazyColumn(
-        state = bandState,
-        modifier = modifier.clipToBounds(),
-        verticalArrangement = Arrangement.spacedBy(BENTO_GAP_DP.dp),
-        contentPadding = PaddingValues(bottom = 16.dp)
-    ) {
-        items(plan.size, key = { plan[it].tiles.first().index }) { bandIndex ->
-            val band = plan[bandIndex]
-            BentoBandContent(band, photos, selected, onPhotoTap)
+    val scrollTarget = rememberFastScrollTarget(bandState)
+    FastScrollFrame(target = scrollTarget, modifier = modifier) {
+        LazyColumn(
+            state = bandState,
+            modifier = Modifier.fillMaxSize().clipToBounds(),
+            verticalArrangement = Arrangement.spacedBy(BENTO_GAP_DP.dp),
+            contentPadding = PaddingValues(bottom = 16.dp)
+        ) {
+            items(plan.size, key = { plan[it].tiles.first().index }) { bandIndex ->
+                val band = plan[bandIndex]
+                BentoBandContent(band, photos, selected, onPhotoTap)
+            }
         }
     }
 }
@@ -5098,17 +5134,20 @@ private fun GalleryBentoGrid(
     onPhotoTap: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    LazyColumn(
-        state = bandState,
-        modifier = modifier.clipToBounds(),
-        verticalArrangement = Arrangement.spacedBy(BENTO_GAP_DP.dp),
-        contentPadding = PaddingValues(bottom = 16.dp)
-    ) {
-        // 항목 순서가 [GalleryBentoPlan.rows]와 같아야 hit-test가 정확하다.
-        items(plan.rows.size, key = { plan.rows[it].itemIndex }) { rowIndex ->
-            when (val row = plan.rows[rowIndex]) {
-                is GalleryDateHeaderRow -> GalleryDateHeader(row)
-                is GalleryBandRow -> BentoBandContent(row.band, photos, selected, onPhotoTap)
+    val scrollTarget = rememberFastScrollTarget(bandState)
+    FastScrollFrame(target = scrollTarget, modifier = modifier) {
+        LazyColumn(
+            state = bandState,
+            modifier = Modifier.fillMaxSize().clipToBounds(),
+            verticalArrangement = Arrangement.spacedBy(BENTO_GAP_DP.dp),
+            contentPadding = PaddingValues(bottom = 16.dp)
+        ) {
+            // 항목 순서가 [GalleryBentoPlan.rows]와 같아야 hit-test가 정확하다.
+            items(plan.rows.size, key = { plan.rows[it].itemIndex }) { rowIndex ->
+                when (val row = plan.rows[rowIndex]) {
+                    is GalleryDateHeaderRow -> GalleryDateHeader(row)
+                    is GalleryBandRow -> BentoBandContent(row.band, photos, selected, onPhotoTap)
+                }
             }
         }
     }

@@ -186,4 +186,33 @@ class PhotoCompressionTest {
         assertEquals("ab", uniqueAlbumCopyName("a/b", emptySet()))
         assertEquals("용량 조절", uniqueAlbumCopyName("   ", emptySet()))
     }
+
+    // ---- 복사 대상 폴더 경로(편집 앨범 통째 복사·선별 복사 공통) ----
+
+    @Test
+    fun resizeTargetPathUsesAlbumNameUnderUploadFolder() {
+        assertEquals(
+            "Pictures/PhotoEditor/Upload/여행/",
+            nextResizeTargetPath("여행", mutableSetOf())
+        )
+    }
+
+    @Test
+    fun resizeTargetPathAvoidsExistingFoldersAndRegistersUsedName() {
+        val taken = mutableSetOf("여행")
+        assertEquals("Pictures/PhotoEditor/Upload/여행_2/", nextResizeTargetPath("여행", taken))
+        // 같은 묶음에서 다시 같은 앨범을 복사해도 이미 쓴 이름을 피한다.
+        assertEquals("Pictures/PhotoEditor/Upload/여행_3/", nextResizeTargetPath("여행", taken))
+        // 앨범 여러 개를 한 번에 복사하면 각자 이름의 폴더를 쓴다.
+        assertEquals("Pictures/PhotoEditor/Upload/쇼핑/", nextResizeTargetPath("쇼핑", taken))
+    }
+
+    @Test
+    fun resizeTargetPathCleansNameAndFallsBackToDefault() {
+        assertEquals(
+            "Pictures/PhotoEditor/Upload/용량 조절/",
+            nextResizeTargetPath("   ", mutableSetOf())
+        )
+        assertEquals("Pictures/PhotoEditor/Upload/ab/", nextResizeTargetPath("a/b", mutableSetOf()))
+    }
 }

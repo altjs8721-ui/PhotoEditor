@@ -112,6 +112,8 @@ internal fun BackupScreen(
         messages = emptyList()
         job = scope.launch {
             val results = mutableListOf<String>()
+            // 실제로 ZIP 저장에 성공한 앨범들의 ZIP 이름. 끝난 뒤 토스트로 요약한다.
+            val savedZips = mutableListOf<String>()
             try {
                 for ((index, album) in targets.withIndex()) {
                     progress = BackupProgress(index + 1, targets.size, 0, album.photoUris.size)
@@ -136,6 +138,7 @@ internal fun BackupScreen(
                         }
                         val note = if (details.isEmpty()) "" else " (${details.joinToString()})"
                         results.add("${album.zipName}: 저장 완료$note")
+                        savedZips += album.zipName
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
@@ -152,6 +155,12 @@ internal fun BackupScreen(
                 job = null
                 messages = results.toList()
                 reloadHistory++
+                if (savedZips.isNotEmpty()) {
+                    val text = if (savedZips.size == 1) {
+                        "백업 완료: ${savedZips.first()}"
+                    } else "${savedZips.size}개 앨범 백업 저장 완료"
+                    android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }

@@ -1409,50 +1409,86 @@ private fun PhotoEditorApp() {
 
     // ---- 용량 조절 ----
     /**
-     * 편집 앨범을 `용량 조절`(Pictures/PhotoEditor/Upload) 앨범으로 **복사**한다.
-     * 원본 편집본은 그대로 두고, 같은 이름의 폴더가 이미 있으면 `이름_2`처럼 새 폴더를 만든다.
+     * 사진 묶음들을 `용량 조절`(Pictures/PhotoEditor/Upload) 앨범으로 **복사**한다.
+     *
+     * 편집 앨범 통째 복사와 앨범 안에서 고른 사진만 복사가 같은 규칙(원본 그대로 복사,
+     * 같은 이름 폴더가 있으면 `이름_2`처럼 새 폴더)을 쓰도록 한 곳에 모았다.
+     * 복사가 끝나면 목록을 먼저 새로 받아 용량 조절 앨범 화면으로 넘긴다.
+     */
+    suspend fun copyPhotoBundlesToResize(
+        bundles: List<Pair<String, List<PhotoEntry>>>
+    ): AlbumCopyOutcome {
+        val taken = withContext(Dispatchers.IO) { queryUploadFolderNames(context).toMutableSet() }
+        var copied = 0
+        var failed = 0
+        var firstError: String? = null
+        for ((albumName, entries) in bundles) {
+            if (entries.isEmpty()) continue
+            val targetPath = nextResizeTargetPath(albumName, taken)
+            val outcome = withContext(Dispatchers.IO) {
+                copyPhotosToFolder(context, entries, targetPath)
+            }
+            copied += outcome.copied
+            failed += outcome.failed
+            if (firstError == null) firstError = outcome.error
+        }
+        if (copied == 0) {
+            refreshPhotos()
+            return AlbumCopyOutcome(0, failed, firstError)
+        }
+        // 목록을 먼저 새로 받은 뒤 화면을 넘겨, 복사한 앨범이 잠깐 비어 보이지 않게 한다.
+        val refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
+        photos.clear()
+        photos.addAll(refreshed)
+        screen = "uploadAlbums"
+        return AlbumCopyOutcome(copied, failed, firstError)
+    }
+
+    /** 용량 조절 복사 결과를 한 줄 안내 문구로 만든다. */
+    fun resizeCopyMessage(outcome: AlbumCopyOutcome): String =
+        if (outcome.copied == 0) {
+            "용량 조절로 복사하지 못했어요: ${outcome.error ?: "권한"}"
+        } else {
+            "용량 조절로 복사했어요. (${outcome.copied}장" +
+                    (if (outcome.failed > 0) ", ${outcome.failed}장 실패" else "") + ")"
+        }
+
+    /**
+     * 편집 앨범들(앨범 통째)을 용량 조절 앨범으로 **복사**한다. 원본 편집본은 그대로 둔다.
      * 복사가 끝나면 용량 조절 앨범 목록으로 넘겨, 이어서 길게 눌러 압축할 수 있게 한다.
      */
     fun copyAlbumsToResize(paths: List<String>) {
-        val albums = paths.mapNotNull { path ->
+        val bundles = paths.mapNotNull { path ->
             val albumPhotos = photos.filter { it.relativePath == path }.sortedByDescending { it.date }
-            if (albumPhotos.isEmpty()) null
-            else PhotoAlbum(albumFolderNameOf(path), path, albumPhotos)
+            if (albumPhotos.isEmpty()) null else albumFolderNameOf(path) to albumPhotos
         }
-        if (albums.isEmpty()) {
+        if (bundles.isEmpty()) {
             infoMessage = "용량 조절로 복사할 사진이 없어요."
             return
         }
         albumManagementMode = false
         selectedAlbumPaths.clear()
         scope.launch {
-            val taken = withContext(Dispatchers.IO) { queryUploadFolderNames(context).toMutableSet() }
-            var copied = 0
-            var failed = 0
-            var firstError: String? = null
-            for (album in albums) {
-                val folderName = uniqueAlbumCopyName(album.name, taken)
-                val targetPath = "$PHOTO_EDITOR_UPLOAD_FOLDER/$folderName/"
-                taken += folderName
-                val outcome = withContext(Dispatchers.IO) {
-                    copyPhotosToFolder(context, album.photos, targetPath)
-                }
-                copied += outcome.copied
-                failed += outcome.failed
-                if (firstError == null) firstError = outcome.error
-            }
-            if (copied == 0) {
-                refreshPhotos()
-                infoMessage = "용량 조절로 복사하지 못했어요: ${firstError ?: "권한"}"
-                return@launch
-            }
-            // 목록을 먼저 새로 받은 뒤 화면을 넘겨, 복사한 앨범이 잠깐 비어 보이지 않게 한다.
-            val refreshed = withContext(Dispatchers.IO) { queryDevicePhotos(context) }
-            photos.clear()
-            photos.addAll(refreshed)
-            screen = "uploadAlbums"
-            infoMessage = "용량 조절로 복사했어요. (${copied}장" +
-                    (if (failed > 0) ", ${failed}장 실패" else "") + ")"
+            infoMessage = resizeCopyMessage(copyPhotoBundlesToResize(bundles))
+        }
+    }
+
+    /**
+     * 편집 앨범 상세에서 고른 사진만 현재 앨범 이름의 용량 조절 앨범으로 **복사**한다.
+     * 앨범 통째 복사와 같은 `_2` 규칙을 쓰므로 원래 앨범을 건드리지 않는다.
+     */
+    fun copySelectedAlbumPhotosToResize(album: PhotoAlbum?, selectedUris: List<Uri>) {
+        val entries = album?.photos?.filter { it.uri in selectedUris }.orEmpty()
+        val albumName = album?.let { albumFolderNameOf(it.relativePath) }.orEmpty()
+        if (entries.isEmpty()) {
+            infoMessage = "용량 조절로 복사할 사진이 없어요."
+            return
+        }
+        albumSelectedUris.clear()
+        scope.launch {
+            infoMessage = resizeCopyMessage(
+                copyPhotoBundlesToResize(listOf(albumName to entries))
+            )
         }
     }
 
@@ -1542,10 +1578,13 @@ private fun PhotoEditorApp() {
                 selectedAlbumPaths.clear()
                 refreshPhotos()
                 val failedNote = if (failedCount > 0) " (${failedCount}장은 목표에 맞추지 못해 그대로 두었어요)" else ""
-                infoMessage = when {
+                val message = when {
                     replacedCount == 0 -> "이미 목표 용량 이하예요. (${formatBytes(beforeSum)})"
                     else -> "${formatBytes(beforeSum)} → ${formatBytes(afterSum)}로 압축했어요.$failedNote"
                 }
+                infoMessage = message
+                // 용량 조절 결과를 화면 아래 안내 줄과 토스트로 함께 알린다.
+                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
             } finally {
                 // 어떤 이유로 멈춰도 진행 팝업이 화면을 막고 남지 않게 한다.
                 resizeRunning = false
@@ -2343,8 +2382,10 @@ private fun PhotoEditorApp() {
                 }
                 AnimatedVisibility(visible = screen == "albumPhotos" && albumSelectedUris.isNotEmpty()) {
                     // 앨범 상세의 다중 선택 바. [편집]은 고른 사진들을 순서대로 편집기에 올리고,
-                    // [삭제]는 시스템 휴지통으로 보낸다.
+                    // [삭제]는 시스템 휴지통으로 보낸다. 편집 앨범(편집본)에서는 고른 사진만
+                    // 현재 앨범 이름으로 용량 조절 앨범에 복사하는 [용량 조절]을 [편집] 옆에 둔다.
                     val albumForBar = activeAlbum
+                    val canCopyToResize = isReeditAlbumPath(albumForBar?.relativePath)
                     SlimSelectionBar(
                         badgeText = "${albumSelectedUris.size}개 선택됨",
                         modifier = Modifier.fillMaxWidth()
@@ -2369,6 +2410,20 @@ private fun PhotoEditorApp() {
                                 editorQueue = queue
                                 editorIndex = 0
                                 activeEditAlbumPath = if (editorReeditMode) null else albumForBar?.relativePath
+                            }
+                        }
+                        if (canCopyToResize) {
+                            Box(Modifier.width(1.dp).height(18.dp).background(LineWarm))
+                            SlimBarButton(
+                                "scaling",
+                                "용량 조절",
+                                enabled = albumForBar != null,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                copySelectedAlbumPhotosToResize(
+                                    albumForBar,
+                                    albumSelectedUris.toList()
+                                )
                             }
                         }
                     }
@@ -4186,26 +4241,20 @@ private fun SlimSelectionBar(
     content: @Composable RowScope.() -> Unit
 ) {
     // B안(2단 슬림 바): 불투명 흰색 + 얇은 테두리 + 부드러운 그림자. 글래스모피즘/반투명은 쓰지 않는다.
-    // 1단은 중앙의 작은 알약 배지, 2단은 흰색 슬림 바와 간격을 둔 붉은 캡슐로 나눈다.
+    // 선택 수는 버튼 카드나 말풍선으로 감싸지 않고, 흰 바 바로 위 왼쪽에 일반 텍스트로만 둔다.
+    // 2단은 흰색 슬림 바로, 치명적 동작은 간격을 둔 붉은 캡슐로 분리한다.
     Column(
         modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = SurfaceWarm,
-            border = BorderStroke(1.dp, LineWarm),
-            shadowElevation = 2.dp
-        ) {
-            Text(
-                badgeText,
-                color = Ink,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-            )
-        }
+        Text(
+            badgeText,
+            color = Ink,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(start = 4.dp)
+        )
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

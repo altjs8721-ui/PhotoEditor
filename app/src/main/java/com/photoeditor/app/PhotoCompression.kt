@@ -271,6 +271,18 @@ internal fun uniqueAlbumCopyName(desired: String, takenNames: Set<String>): Stri
     return "${base}_$suffix"
 }
 
+/**
+ * 용량 조절 앨범으로 복사할 대상 폴더 경로(`Pictures/PhotoEditor/Upload/<이름>/`)를 정한다.
+ *
+ * 같은 이름의 폴더가 이미 있으면 `이름_2` 규칙을 쓰고, 정한 이름을 [takenNames]에 넣어
+ * 같은 묶음에서 다음 앨범이 같은 폴더를 다시 고르지 않게 한다.
+ */
+internal fun nextResizeTargetPath(albumName: String, takenNames: MutableSet<String>): String {
+    val folderName = uniqueAlbumCopyName(albumName, takenNames)
+    takenNames += folderName
+    return "$PHOTO_EDITOR_UPLOAD_FOLDER/$folderName/"
+}
+
 // ---------------------------------------------------------------------------
 // 파일 복사 (편집 앨범 → 용량 조절 앨범)
 // ---------------------------------------------------------------------------

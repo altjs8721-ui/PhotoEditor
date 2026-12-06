@@ -3384,3 +3384,50 @@ AlbumPhotoViewer에서 사진 정보(앨범명 / 해상도·용량)가 Horizonta
   2) 9:16 세로 사진에서 정보가 잘리지 않고 사진 바로 아래(내비게이션 바 위)에 보이는지
   3) 한 번 탭으로 상·하단 바를 껐다 켜도 사진 위치가 흔들리지 않고 정보가 함께 사라지고 나타나는지
   4) 핀치로 확대하면 정보가 사라지고, 축소하면 다시 보이는지
+
+============================================================
+[2026-12-06 편집 앨범 선별 [용량 조절] 복사 · 선택 수 텍스트 · 완료 토스트]
+============================================================
+
+1) 무엇을 고쳤나
+
+- 편집한 사진 앨범(editAlbums) 안에서 사진을 여러 장 골랐을 때, 하단 선택 바에 [편집] 옆
+  [용량 조절]을 더했다. 고른 사진만 현재 앨범 이름의 용량 조절 앨범(Pictures/PhotoEditor/Upload)으로
+  원본 그대로 복사한다. 앨범을 통째로 복사하던 editAlbums [⋮] 메뉴 > [용량 조절]은 그대로 둔다.
+- 전체 하단 선택창(SlimSelectionBar)의 "N개 선택됨"을 알약·카드에서 빼고, 흰 바 바로 위
+  왼쪽에 일반 텍스트로만 두었다. 갤러리·앨범 상세·용량 조절·휴지통의 선택 바에 모두 적용된다.
+- ZIP 백업 저장이 1건 이상 성공하면 토스트로 결과를 알린다("백업 완료: <ZIP 이름>" 또는
+  "N개 앨범 백업 저장 완료"). 용량 조절 압축이 끝나면 화면 안내 문구와 같은 문장을 토스트로도 띄운다.
+
+2) 방법
+
+- 공통 복사 경로: MainActivity의 `copyPhotoBundlesToResize(bundles: List<Pair<앨범 이름, 사진 목록>>)`가
+  `queryUploadFolderNames`로 지금 폴더 이름을 받아 `nextResizeTargetPath`로 대상 경로를 정하고
+  `copyPhotosToFolder`로 묶음마다 복사한다. 앨범 통째 복사(`copyAlbumsToResize`)와 선별 복사
+  (`copySelectedAlbumPhotosToResize`)가 이 한 곳을 함께 쓴다. 복사 뒤 목록을 먼저 새로 받고
+  `screen = "uploadAlbums"`로 넘긴다(복사한 앨범이 잠깐 비어 보이지 않게).
+- 대상 폴더 이름 규칙은 기존과 같다. `nextResizeTargetPath`(PhotoCompression.kt)는
+  `uniqueAlbumCopyName`으로 이름을 정하고 쓴 이름을 taken에 넣어, 여러 앨범을 한 번에 복사해도
+  서로 다른 폴더(`이름`, `이름_2`, `이름_3`)를 쓰게 한다(순수 함수 → 단위 테스트 대상).
+- 선별 복사는 `albumSelectedUris`에 든 사진만 앨범에 보이는 순서(`activeAlbum.photos` 기준)로
+  골라 복사하고, 누르는 즉시 선택을 비운다. 하단 바의 [용량 조절]은 현재 앨범이 편집 앨범일 때만
+  (`isReeditAlbumPath`) 보이며, 흰 바 안에서 [편집] | [용량 조절] 두 버튼이 같은 폭을 나눠 쓰고
+  빨간 [삭제] 캡슐은 바 밖 오른쪽에 그대로 둔다.
+- 배지: `SlimSelectionBar`의 Column 정렬을 `Alignment.CenterHorizontally` → `Alignment.Start`로 바꾸고
+  Surface(둥근 알약·테두리·그림자)를 없애 `Text`만 `padding(start = 4.dp)`로 두었다.
+- 토스트: BackupScreen은 루프 안에서 저장에 성공한 ZIP 이름을 모아 finally에서,
+  MainActivity `startResize`는 결과 문구를 만든 자리에서 `Toast.LENGTH_SHORT`로 띄운다.
+
+3) 검증 (2026-12-06, 이 작업 환경)
+
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest --max-workers=1` → BUILD SUCCESSFUL.
+  전체 303개 중 실패 0. 새 PhotoCompressionTest 3개(앨범 이름 그대로 Upload 하위 경로, 이미 있는 폴더를
+  피하고 `_2`/`_3`로 넘어가며 쓴 이름 등록, 빈 이름·금지 문자 정리).
+- 같은 JAVA_HOME으로 `sh gradlew assembleDebug` → BUILD SUCCESSFUL(경고는 기존 deprecated 두 건).
+- 실기기(갤럭시) 확인은 아직 하지 않았다. 확인할 점:
+  1) 편집 앨범에서 사진 몇 장을 골랐을 때 하단 바에 [편집 | 용량 조절]과 빨간 [삭제]가 함께 보이는지,
+     용량 조절 앨범·원본 앨범에서는 [용량 조절]이 안 보이는지
+  2) [용량 조절]을 누르면 고른 사진만 현재 앨범 이름(폴더가 있으면 `_2`)으로 Upload에 복사되고
+     용량 조절 화면으로 넘어가는지, 앨범 통째 복사도 그대로 되는지
+  3) 선택 수가 흰 바 위 왼쪽에 카드 없이 글자로만 보이는지(갤러리·앨범·용량 조절·휴지통)
+  4) ZIP 백업이 끝나면 토스트가 뜨고, 용량 조절 압축이 끝나면 압축 결과 토스트가 뜨는지

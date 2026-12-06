@@ -183,6 +183,53 @@ class UnifiedCanvasGeometryTest {
     }
 
     @Test
+    fun pushedLockedResizeStillMatchesTheVisibleBoxToTheSavedWindow() {
+        // 한쪽에 치우친 박스를 사진 끝까지 끌어 반대쪽 여유를 쓰는 경우에도
+        // 화면에 밝게 보이는 박스와 저장이 잘라 내는 픽셀 창은 같은 영역이다.
+        val width = 4000
+        val height = 3000
+        val rects = listOf(
+            CropRect(0f, 0f, 0.3f, 0.4f),
+            CropRect(0.6f, 0.6f, 1f, 1f),
+            CropRect(0.7f, 0.4f, 1f, 0.8f)
+        )
+        for (start in rects) {
+            val grown = clampCropRect(
+                resizeCropRect(start, CropHandle.BOTTOM_RIGHT, 0.4f, 0.4f, 1f, landscapeAspect)
+            )
+            val safe = clampCropRect(grown)
+            val view = clampPhotoView(safe, PhotoView(scale = 1.6f, panX = 0.05f, panY = -0.03f))
+            val window = cropWindowForPhotoRect(safe, width, height, view)
+            assertWindowEdgesMatchTheBox(window, safe, width, height, view, "$start → $grown")
+            assertTrue(window.left >= 0 && window.top >= 0)
+            assertTrue(window.left + window.width <= width)
+            assertTrue(window.top + window.height <= height)
+        }
+    }
+
+    @Test
+    fun pushedLockedResizeReachesTheWholePhotoAndNoFurther() {
+        // 오른쪽 아래로 한참 끌면 사진이 허락하는 최대 1:1 박스(너비 0.75, 높이 1)가 되고,
+        // 더 끌어도 사진 밖으로 나가지 않는다.
+        var rect = CropRect(0.6f, 0.3f, 0.8f, 0.45f)
+        for (dx in listOf(0.1f, 0.2f, 0.5f, 3f)) {
+            rect = resizeCropRect(rect, CropHandle.BOTTOM_RIGHT, dx, dx, 1f, landscapeAspect)
+            assertEquals(1f, cropRectPixelRatio(rect, landscapeAspect), 0.002f)
+            assertTrue(rect.left >= -0.0001f && rect.top >= -0.0001f)
+            assertTrue(rect.right <= 1.0001f && rect.bottom <= 1.0001f)
+        }
+        assertEquals(0.75f, rect.width, 0.0001f)
+        assertEquals(1f, rect.height, 0.0001f)
+        assertEquals(1f, rect.right, 0.0001f)
+        assertEquals(1f, rect.bottom, 0.0001f)
+        // 저장 창도 사진 전체 높이와 같은 1:1 정사각형이 된다.
+        val window = cropWindowForRect(rect, landscapeWidth, landscapeHeight)
+        assertEquals(window.width.toFloat(), window.height.toFloat(), 1f)
+        assertEquals(0, window.top)
+        assertEquals(landscapeHeight, window.height)
+    }
+
+    @Test
     fun circleRatioUsesASquareBoxAndTheCircleMask() {
         val state = EditState(cropRect = CropRect(0.1f, 0.1f, 0.9f, 0.5f))
         val next = cropStateForRatio(state, "1:1", true, landscapeAspect)

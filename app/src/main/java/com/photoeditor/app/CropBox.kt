@@ -190,6 +190,11 @@ internal fun resizeCropRectFree(
  * - 변: 반대쪽 변을 고정하고, 그 변에 수직인 방향은 박스 중심을 기준으로 양쪽으로 늘린다.
  *
  * 사진 경계를 넘지 않도록 잘라 내되, 비율은 끝까지 유지한다.
+ *
+ * 고정하려던 반대쪽 변이 사진 끝(0 또는 1)에 먼저 닿아도, 반대쪽에 여유 공간이 남아 있으면
+ * 그 변을 안쪽으로 밀어 사진이 허락하는 최대 크기까지 키운다. 예를 들어 오른쪽 아래에 붙은
+ * 1:1 박스의 오른쪽 아래 모서리를 끌면, 오른쪽·아래 변은 사진 끝에 머문 채 왼쪽·위 변이
+ * 따라 밀려나 박스가 커진다. 줄이는 방향에서는 밀 일이 없으므로 반대쪽 기준점이 그대로 남는다.
  */
 internal fun resizeCropRectLocked(
     rect: CropRect,
@@ -211,62 +216,60 @@ internal fun resizeCropRectLocked(
         return resizeCropRectFree(rect, handle, dx, dy, minW, minH)
     }
     val minBoxW = maxOf(minW, minH * s)
+    // 사진이 허락하는 최대 크기(정규화 좌표). 높이가 h = w/s 이므로 w ≤ 1 이면서 w ≤ s 여야 한다.
+    val maxBoxW = min(1f, s)
+    // 높이가 w/s 로 정해지므로 소수 오차로 1을 살짝 넘지 않게 한 번 더 자른다.
+    fun boxW(value: Float): Float = safeRange(value, min(minBoxW, maxBoxW), maxBoxW)
+    // 기준 변을 놓을 자리. 사진 끝을 넘으면 반대쪽 여유 공간까지 밀어 넣는다.
+    fun placeLeft(fromRightEdge: Boolean, anchorX: Float, w: Float): Float =
+        (if (fromRightEdge) anchorX else anchorX - w).coerceIn(0f, maxOf(0f, 1f - w))
+    fun placeTop(fromBottomEdge: Boolean, anchorY: Float, h: Float): Float =
+        (if (fromBottomEdge) anchorY else anchorY - h).coerceIn(0f, maxOf(0f, 1f - h))
     when (handle) {
         CropHandle.TOP_LEFT, CropHandle.TOP_RIGHT, CropHandle.BOTTOM_LEFT, CropHandle.BOTTOM_RIGHT -> {
             val movesRight = handle == CropHandle.TOP_RIGHT || handle == CropHandle.BOTTOM_RIGHT
             val movesBottom = handle == CropHandle.BOTTOM_LEFT || handle == CropHandle.BOTTOM_RIGHT
             val anchorX = if (movesRight) rect.left else rect.right
             val anchorY = if (movesBottom) rect.top else rect.bottom
-            val availW = if (movesRight) 1f - anchorX else anchorX
-            val availH = if (movesBottom) 1f - anchorY else anchorY
             val dirX = if (movesRight) 1f else -1f
             val dirY = if (movesBottom) 1f else -1f
             val wByX = rect.width + dx * dirX
             val wByY = (rect.height + dy * dirY) * s
             val useX = abs(wByX - rect.width) >= abs(wByY - rect.width)
-            var w = if (useX) wByX else wByY
-            val maxW = min(availW, availH * s)
-            w = safeRange(w, min(minBoxW, maxW), maxW)
+            val w = boxW(if (useX) wByX else wByY)
             var h = w / s
             if (!h.isFinite() || h <= 0f) h = CROP_MIN_FRACTION
-            val left = if (movesRight) anchorX else anchorX - w
-            val top = if (movesBottom) anchorY else anchorY - h
+            val left = placeLeft(movesRight, anchorX, min(w, 1f))
+            val top = placeTop(movesBottom, anchorY, min(h, 1f))
             return CropRect(left, top, left + w, top + h)
         }
         CropHandle.LEFT, CropHandle.RIGHT -> {
             val movesRight = handle == CropHandle.RIGHT
             val anchorX = if (movesRight) rect.left else rect.right
             val dirX = if (movesRight) 1f else -1f
-            val availW = if (movesRight) 1f - anchorX else anchorX
             val cy = if (rect.centerY.isFinite()) rect.centerY.coerceIn(0f, 1f) else 0.5f
-            val maxH = 2f * min(cy, 1f - cy)
-            val maxW = min(availW, maxH * s)
-            var w = safeRange(rect.width + dx * dirX, min(minBoxW, maxW), maxW)
+            val w = boxW(rect.width + dx * dirX)
             var h = w / s
-            if (!h.isFinite() || h <= 0f) {
-                h = min(maxH, 1f)
-                w = h * s
-            }
-            val left = if (movesRight) anchorX else anchorX - w
-            return CropRect(left, cy - h / 2f, left + w, cy + h / 2f)
+            if (!h.isFinite() || h <= 0f) h = CROP_MIN_FRACTION
+            val left = placeLeft(movesRight, anchorX, min(w, 1f))
+            // 변 핸들은 그 변에 수직인 방향(높이)을 중심 기준으로 늘리므로, 사진 높이를 넘으면
+            // 중심도 반대쪽으로 함께 밀린다.
+            val top = placeTop(false, cy + h / 2f, min(h, 1f))
+            return CropRect(left, top, left + w, top + h)
         }
         CropHandle.TOP, CropHandle.BOTTOM -> {
             val movesBottom = handle == CropHandle.BOTTOM
             val anchorY = if (movesBottom) rect.top else rect.bottom
             val dirY = if (movesBottom) 1f else -1f
-            val availH = if (movesBottom) 1f - anchorY else anchorY
             val cx = if (rect.centerX.isFinite()) rect.centerX.coerceIn(0f, 1f) else 0.5f
-            val maxBoxWFromX = 2f * min(cx, 1f - cx)
-            val maxW = min(maxBoxWFromX, availH * s)
             val hByDrag = rect.height + dy * dirY
-            var w = safeRange(hByDrag * s, min(minBoxW, maxW), maxW)
+            val w = boxW(hByDrag * s)
             var h = w / s
-            if (!h.isFinite() || h <= 0f) {
-                h = min(availH, 1f)
-                w = h * s
-            }
-            val top = if (movesBottom) anchorY else anchorY - h
-            return CropRect(cx - w / 2f, top, cx + w / 2f, top + h)
+            if (!h.isFinite() || h <= 0f) h = CROP_MIN_FRACTION
+            val top = placeTop(movesBottom, anchorY, min(h, 1f))
+            // 변 핸들은 너비를 중심 기준으로 늘리므로, 사진 너비를 넘으면 중심도 함께 밀린다.
+            val left = placeLeft(false, cx + w / 2f, min(w, 1f))
+            return CropRect(left, top, left + w, top + h)
         }
         CropHandle.INSIDE -> return moveCropRect(rect, dx, dy)
     }

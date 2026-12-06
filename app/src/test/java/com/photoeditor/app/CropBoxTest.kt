@@ -104,11 +104,77 @@ class CropBoxTest {
                 // 사진 안에 머문다.
                 assertTrue(where, resized.left >= -0.0001f && resized.top >= -0.0001f)
                 assertTrue(where, resized.right <= 1.0001f && resized.bottom <= 1.0001f)
-                // 고정된 반대 모서리는 움직이지 않는다.
+            }
+        }
+    }
+
+    @Test
+    fun lockedCornerResizeKeepsTheOppositeCornerUntilItReachesThePhotoEdge() {
+        // 반대쪽 모서리가 사진 끝에 닿기 전까지는 예전처럼 그 자리에 고정된다(줄일 때도 그대로).
+        val rect = CropRect(0.2f, 0.2f, 0.6f, 0.6f)
+        for (ratio in listOf(1f, 4f / 3f, 16f / 9f)) {
+            for ((dx, dy) in listOf(0.1f to 0.1f, -0.1f to 0.02f, 0.03f to -0.12f)) {
+                val resized = resizeCropRect(rect, CropHandle.BOTTOM_RIGHT, dx, dy, ratio, photoAspect)
+                val where = "ratio=$ratio dx=$dx dy=$dy"
                 assertEquals(where, rect.left, resized.left, 0.0001f)
                 assertEquals(where, rect.top, resized.top, 0.0001f)
             }
         }
+    }
+
+    @Test
+    fun lockedCornerResizePushesTheAnchorToReachTheWholePhoto() {
+        // 왼쪽 위에 붙은 1:1 박스(사진 4:3). 왼쪽 위 모서리를 더 끌면 예전에는 위·왼쪽 변이 사진 끝이라
+        // 더 커지지 못했지만, 지금은 오른쪽·아래 여유를 써서 사진 최대 크기(너비 0.75, 높이 1)까지 커진다.
+        val rect = CropRect(0f, 0f, 0.3f, 0.4f)
+        assertEquals(1f, (rect.width * photoAspect) / rect.height, 0.001f)
+        val grown = resizeCropRect(rect, CropHandle.TOP_LEFT, -0.5f, 0f, 1f, photoAspect)
+        assertEquals(1f, (grown.width * photoAspect) / grown.height, 0.001f)
+        assertEquals(0f, grown.left, 0.0001f)
+        assertEquals(0f, grown.top, 0.0001f)
+        // 왼쪽·위 변은 사진 끝에 머문 채, 오른쪽·아래 변이 밀려나 최대 크기가 된다.
+        assertEquals(0.75f, grown.width, 0.0001f)
+        assertEquals(0.75f, grown.right, 0.0001f)
+        assertEquals(1f, grown.bottom, 0.0001f)
+    }
+
+    @Test
+    fun lockedCornerResizeStopsAtThePhotoSizeWhenDraggedPastIt() {
+        // 사진 범위를 한참 넘게 끌어도 사진 최대 크기에서 멈춘다.
+        val rect = CropRect(0.6f, 0.6f, 1f, 1f)
+        val grown = resizeCropRect(rect, CropHandle.BOTTOM_RIGHT, 5f, 5f, 1f, photoAspect)
+        assertEquals(CropRect(0.25f, 0f, 1f, 1f), grown)
+        assertTrue(grown.left >= -0.0001f && grown.top >= -0.0001f)
+        assertTrue(grown.right <= 1.0001f && grown.bottom <= 1.0001f)
+    }
+
+    @Test
+    fun lockedEdgeResizeUsesTheSpaceOnTheOppositeSide() {
+        // 오른쪽 변에 붙은 1:1 박스의 오른쪽 변을 끌면 왼쪽 여유를 써서 그만큼 커진다.
+        val rect = CropRect(0.7f, 0.4f, 1f, 0.8f)
+        assertEquals(1f, (rect.width * photoAspect) / rect.height, 0.001f)
+        val grown = resizeCropRect(rect, CropHandle.RIGHT, 0.2f, 0f, 1f, photoAspect)
+        assertEquals(1f, (grown.width * photoAspect) / grown.height, 0.001f)
+        assertEquals(0.5f, grown.width, 0.0001f)   // 예전에는 0.3에서 멈쳤다.
+        assertEquals(0.5f, grown.left, 0.0001f)
+        assertEquals(1f, grown.right, 0.0001f)
+        // 높이는 중심 기준으로 늘어나므로 세로 중심은 그대로다.
+        assertEquals(0.6f, grown.centerY, 0.0001f)
+    }
+
+    @Test
+    fun shrinkingKeepsTheOppositeEdgeFixed() {
+        // 사진을 꽉 채운 박스를 줄일 때는 반대쪽 변이 그대로 남는다(밀리지 않는다).
+        val rect = CropRect(0.25f, 0f, 1f, 1f)
+        val narrower = resizeCropRect(rect, CropHandle.RIGHT, -0.1f, 0f, 1f, photoAspect)
+        assertEquals(0.25f, narrower.left, 0.0001f)
+        assertEquals(0.9f, narrower.right, 0.0001f)
+        assertEquals(1f, (narrower.width * photoAspect) / narrower.height, 0.001f)
+        val smaller = resizeCropRect(rect, CropHandle.BOTTOM_RIGHT, -0.1f, -0.1f, 1f, photoAspect)
+        assertEquals(0.25f, smaller.left, 0.0001f)
+        assertEquals(0f, smaller.top, 0.0001f)
+        assertEquals(0.65f, smaller.width, 0.0001f)
+        assertEquals(1f, (smaller.width * photoAspect) / smaller.height, 0.001f)
     }
 
     @Test

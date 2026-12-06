@@ -3745,3 +3745,82 @@ AlbumPhotoViewer에서 사진 정보(앨범명 / 해상도·용량)가 Horizonta
 6) 갤러리·앨범 상세 벤토 그리드 사진이 1dp 간격으로 촘촘히 붙고, 날짜 라벨 줄 간격이 어색하지 않은지
 7) 다이얼로그(앨범명 설정·병합·용량 조절·삭제 확인·달력)가 5dp 모서리로 보이고 내용이 잘리지 않는지
 8) 편집 화면 도구 상자·[삭제]/[건너뛰기]/[저장] 버튼의 5dp 모서리와 글자 크기가 어색하지 않은지
+
+============================================================
+[2026-12-06 자르기 경계 일치 · 비율 고정 핸들 반대쪽 여유까지 확장]
+============================================================
+
+1) 무엇을 고쳤나
+
+편집 화면에서 자르기 박스가 사진 끝에 닿지 못하고 멈추는 것처럼 보이던 두 가지 문제를 고쳤다.
+
+- 눈에 보이는 사진 경계와 실제 자르기 경계가 어긋나 있던 문제
+  · 기울기를 돌리거나 두 손가락으로 확대하면 사진이 돌아가며 자동 확대(cover)되는데,
+    `photo` 사각형(크롭 박스의 0..1이 매핑되는 바로 그 영역)에 클리핑이 없어서
+    그 바깥으로 삐져나온 사진 조각이 검은 배경 위에 그대로 그려지고 있었다.
+  · 그래서 사용자에게는 "아직 사진이 더 남아 있는데 핸들은 안쪽에서 멈춘다"처럼 보였다.
+  · 이제 `photo` 사각형에서 정확히 잘리므로, 화면에 보이는 사진의 끝 = 핸들이 닿을 수 있는
+    끝([0, 1] 경계)이 100% 같아진다.
+
+- 비율 고정 상태에서 한쪽 변이 사진 끝에 닿으면 반대쪽 여유가 있어도 더 커지지 못하던 문제
+  · 예전에는 모서리/변 핸들이 반대쪽 모서리·변을 무조건 고정한 채 그 안에서만 커졌다.
+    오른쪽 아래에 붙은 1:1 박스는 오른쪽·아래가 사진 끝이라 오른쪽 아래 모서리를 아무리
+    끌어도 커지지 않았다.
+  · 이제 반대쪽에 여유가 있으면 고정하려던 변을 안쪽으로 밀어, 사진이 허락하는 최대
+    크기(너비 1, 높이 1, 비율 고정)까지 커진다.
+  · 줄이는 방향에서는 밀 일이 없으므로 반대쪽 기준점이 그대로 유지된다(기존 동작 그대로).
+
+2) 방법
+
+- MainActivity.kt `EditorCanvas`
+  · `photoLayer`를 2단 Box로 나눴다. 바깥 Box = `offset(photo.left, photo.top)` +
+    `size(photo 폭, 높이)` + `clipToBounds()`, 안쪽 Box = `fillMaxSize()` +
+    `graphicsLayer { scaleX/scaleY = layerScale * flipCompensation, rotationZ = 기울기 + 회전,
+    translationX/Y = pan }`, 그 안에 `Image(FillBounds)`.
+  · 회전·확대는 안쪽 레이어에서만 일어나고, 사각형 밖으로 나가는 부분은 바깥 Box의
+    `clipToBounds()`가 자른다. 디밍 레이어는 바깥 Box 안쪽이므로 같은 사각형을 덮는다.
+- CropBox.kt `resizeCropRectLocked`
+  · `maxBoxW = min(1f, s)` (s = 비율/사진비율, 정규화 좌표에서 높이 = 너비 / s)로
+    "사진이 허락하는 최대 너비"를 두고, 드래그가 요구하는 크기를 여기에 맞춰 자른다.
+    예전의 `availW`·`availH`(고정한 변에서 사진 끝까지의 거리) 제한은 없앴다.
+  · 자리를 정할 때 `left = (기준X).coerceIn(0f, 1f - w)`, `top = (기준Y).coerceIn(0f, 1f - h)`로
+    놓아, 기준 변이 사진 밖으로 나가야 하는 경우에만 반대쪽 여유 공간으로 밀린다.
+  · 변 핸들(LEFT/RIGHT/TOP/BOTTOM)도 같은 방식이다. 수직 방향(높이/너비)은 중심 기준으로
+    늘어나므로, 사진 높이·너비를 넘으면 중심이 함께 밀린다.
+  · 최소 크기(CROP_MIN_FRACTION·48dp) 하한은 그대로 지킨다.
+
+3) 수정 파일
+
+- app/src/main/java/com/photoeditor/app/MainActivity.kt — EditorCanvas 사진 레이어를
+  photo 사각형으로 클리핑.
+- app/src/main/java/com/photoeditor/app/CropBox.kt — resizeCropRectLocked의 최대 크기·기준 변
+  밀기(coerceIn) 계산.
+- app/src/test/java/com/photoeditor/app/CropBoxTest.kt — 비율 유지 검사는 그대로 두고,
+  "사진 끝에 닿기 전에는 반대쪽 모서리 고정"·"모서리를 밀어 사진 최대 크기까지 확장"·
+  "사진 범위를 넘게 끌어도 최대 크기에서 멈춤"·"변 핸들이 반대쪽 여유를 씀"·"줄일 때는
+  반대쪽 변 고정" 검사 5개 추가.
+- app/src/test/java/com/photoeditor/app/UnifiedCanvasGeometryTest.kt — 밀어서 확장한 박스도
+  화면 박스와 저장 픽셀 창이 같은 영역인지, 최대 확장이 사진 전체(1:1이면 너비 0.75·높이 1)에서
+  멈추는지 검사 2개 추가.
+- README.TXT — 이 기록.
+
+4) 검증 (2026-12-06, 이 작업 환경)
+
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest --max-workers=1
+  -Pandroid.builder.sdkDownload=false` → BUILD SUCCESSFUL. 전체 358개 중 실패 0.
+  (CropBoxTest 24, UnifiedCanvasGeometryTest 24)
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug --max-workers=1
+  -Pandroid.builder.sdkDownload=false` → BUILD SUCCESSFUL.
+  APK: app/build/outputs/apk/debug/app-debug.apk
+
+5) 실기기(갤럭시) 확인 항목
+
+1) 기울기를 -10° 정도 돌렸을 때 사진 모서리가 검은 배경 쪽으로 삐져나와 보이지 않고,
+   사진 사각형 끝에서 깔끔히 잘리는지
+2) 그 상태에서 크롭 박스를 사진 끝까지 끌면 핸들이 보이는 사진 가장자리에 정확히 닿는지
+   (박스만 안쪽에서 멈추거나, 사진 바깥 빈 곳까지 나가지 않는지)
+3) 오른쪽 아래에 붙은 박스를 4:3·1:1로 잠근 뒤 오른쪽 아래 모서리를 끌면 왼쪽·위로 밀리며
+   사진 최대 크기까지 커지는지
+4) 반대로 안쪽으로 끌면 반대쪽 모서리가 제자리에 남은 채 자연스럽게 줄어드는지
+5) 변 핸들(위·아래·왼쪽·오른쪽)도 같은 규칙으로 커지고 줄어드는지
+6) 두 손가락으로 확대한 상태에서도 1)·2)가 그대로인지

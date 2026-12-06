@@ -6469,23 +6469,30 @@ private fun EditorCanvas(
         val photoHeightDp = with(density) { photo.height.toDp() }
 
         val photoLayer: @Composable (Boolean) -> Unit = { dimmed ->
+            // 사진은 photo 사각형(= 크롭 박스가 0..1로 매핑되는 바로 그 영역) 안에서만 그린다.
+            // 회전·확대는 사각형 안쪽 Image가 하고, 사각형 바깥으로 삐져나오는 부분은 여기서 잘린다.
+            // 이래야 사용자가 눈으로 보는 사진 경계와 핸들이 닿을 수 있는 경계가 정확히 같아진다.
             Box(
                 Modifier.offset { IntOffset(photo.left.roundToInt(), photo.top.roundToInt()) }
                     .size(photoWidthDp, photoHeightDp)
-                    .graphicsLayer {
+                    .clipToBounds()
+            ) {
+                Box(
+                    Modifier.fillMaxSize().graphicsLayer {
                         scaleX = layerScale * flipCompensation
                         scaleY = layerScale
                         rotationZ = state.tiltDegrees + rotationCompensation
                         translationX = view.panX * photo.width
                         translationY = view.panY * photo.height
                     }
-            ) {
-                Image(
-                    imageBitmap,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.FillBounds
-                )
+                ) {
+                    Image(
+                        imageBitmap,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.FillBounds
+                    )
+                }
                 if (dimmed) {
                     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)))
                 }

@@ -2746,11 +2746,6 @@ private fun PhotoEditorApp() {
                                             when (action) {
                                                 AlbumOverflowAction.REEDIT ->
                                                     startReeditAlbums(selectedAlbumPaths.toList())
-                                                AlbumOverflowAction.BACKUP -> {
-                                                    backupInitialPaths = selectedAlbumPaths.toSet()
-                                                    backupStartsOnHistory = false
-                                                    screen = "backup"
-                                                }
                                                 AlbumOverflowAction.RESIZE ->
                                                     copyAlbumsToResize(selectedAlbumPaths.toList())
                                                 AlbumOverflowAction.RENAME -> openRenameAlbumDialog()
@@ -2760,29 +2755,33 @@ private fun PhotoEditorApp() {
                                             }
                                         }
                                     )
-                                    // ZIP 백업 이력 바로가기. 백업 항목 바로 아래(앨범 관리 묶음)에 둔다.
-                                    if (action == AlbumOverflowAction.BACKUP) {
-                                        DropdownMenuItem(
-                                            text = { Text("백업 이력", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium) },
-                                            leadingIcon = { LucideIcon("archive", Modifier.size(19.dp), color = Ink) },
-                                            onClick = {
-                                                showAlbumOverflowMenu = false
-                                                backupInitialPaths = emptySet()
-                                                backupStartsOnHistory = true
-                                                screen = "backup"
-                                            }
-                                        )
-                                    }
                                 }
                             }
                         }
                     }
-                    if (screen == "home") {
+                    if (screen == "backup") {
                         Spacer(Modifier.weight(1f))
-                        Box(Modifier.size(44.dp).clickable { requestAllFilesAccess() }
-                            .semantics { contentDescription = "휴지통" }, contentAlignment = Alignment.Center) {
-                            LucideIcon("trash", Modifier.size(23.dp))
+                        // 백업 ZIP이 쌓이는 Download/PhotoEditor/Backups 폴더를 기기 파일 앱에서 연다.
+                        Box(
+                            Modifier.size(44.dp).clip(CircleShape)
+                                .clickable {
+                                    if (!openBackupFolder(context)) {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "다운로드 폴더를 열 수 있는 앱을 찾을 수 없습니다.",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                                .semantics { contentDescription = "백업 폴더 열기" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            LucideIcon("folder-symlink", Modifier.size(23.dp))
                         }
+                    }
+                    if (screen == "home") {
+                        // 휴지통은 화면 맨 아래 메뉴로 옮겼다. 여기서는 [설정]만 둔다.
+                        Spacer(Modifier.weight(1f))
                         Box(Modifier.size(44.dp).clickable {
                             screen = "settings"
                             if (hasGalleryAccess) scope.launch {
@@ -2850,47 +2849,63 @@ private fun PhotoEditorApp() {
                         }
                     }
                     "home" -> {
-                        // Main dashboard proportions: 갤러리 카드가 4열 × 4줄 정사각형 썸네일을
-                        // 잘리지 않게 담도록 높이의 약 63%를 쓰고, 편집한 사진/용량 조절 카드가 나머지를 나눠 쓴다.
-                        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(
-                                Modifier.weight(1.7f).fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(SurfaceWarm)
-                                    .clickable { screen = "gallery" }
-                                    .padding(18.dp)
+                        // 한 화면 배분: 갤러리 카드는 4열 × 4줄 그리드 높이에 딱 맞추고(아래 자투리 없음),
+                        // 편집한 사진·용량 조절 카드는 적정 높이(최대 HOME_ALBUM_CARD_MAX_DP)로 두며,
+                        // 남는 높이는 화면 맨 아래 [휴지통]·[백업] 메뉴 위 여백으로 둔다.
+                        BoxWithConstraints(Modifier.fillMaxSize()) {
+                            val homeRows = homeGalleryRows(galleryPhotos).size
+                            val homeLayout = homeLayoutDp(maxWidth.value, maxHeight.value, homeRows)
+                            Column(
+                                Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(HOME_CARD_SPACING_DP.dp)
                             ) {
-                                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text("갤러리 사진 보기", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                                    if (loading) {
-                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                            CircularProgressIndicator(color = Accent)
-                                        }
-                                    } else if (galleryPhotos.isEmpty()) {
-                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                            Text("갤러리 사진 보기", color = Muted, fontSize = 14.sp)
-                                        }
-                                    } else {
-                                        // 남은 폭·높이 중 작은 쪽에 맞춰 한 칸 크기를 정해 4줄이 모두 보이게 한다.
-                                        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                                            val gap = HOME_GALLERY_GAP_DP.dp
-                                            val cell = homeGalleryCellDp(maxWidth.value, maxHeight.value).dp
-                                            val rows = homeGalleryRows(galleryPhotos)
-                                            Column(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalArrangement = Arrangement.spacedBy(gap)
-                                            ) {
-                                                rows.forEach { rowPhotos ->
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally)
-                                                    ) {
-                                                        rowPhotos.forEach { photo ->
-                                                            AlbumCoverImage(
-                                                                photo,
-                                                                Modifier.size(cell),
-                                                                cornerRadiusDp = HOME_GALLERY_CORNER_RADIUS_DP
-                                                            )
+                                Box(
+                                    Modifier.fillMaxWidth().height(homeLayout.galleryCardHeightDp.dp)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(SurfaceWarm)
+                                        .clickable { screen = "gallery" }
+                                        .padding(HOME_CARD_PADDING_DP.dp)
+                                ) {
+                                    Column(
+                                        Modifier.fillMaxSize(),
+                                        // 제목은 위에, 그리드는 카드 바닥 여백 바로 위에 붙인다.
+                                        // (글자 높이 추정이 몇 dp 어긋나도 아래 자투리 여백이 생기지 않는다.)
+                                        verticalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("갤러리 사진 보기", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                                        if (loading) {
+                                            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                                CircularProgressIndicator(color = Accent)
+                                            }
+                                        } else if (galleryPhotos.isEmpty()) {
+                                            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                                Text("갤러리 사진 보기", color = Muted, fontSize = 14.sp)
+                                            }
+                                        } else {
+                                            // 남은 폭·높이 중 작은 쪽에 맞춰 한 칸 크기를 정해 4줄이 모두 보이게 한다.
+                                            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                                val gap = HOME_GALLERY_GAP_DP.dp
+                                                val cell = minOf(
+                                                    homeLayout.cellDp,
+                                                    homeGalleryCellDp(maxWidth.value, maxHeight.value)
+                                                ).dp
+                                                val rows = homeGalleryRows(galleryPhotos)
+                                                Column(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalArrangement = Arrangement.spacedBy(gap)
+                                                ) {
+                                                    rows.forEach { rowPhotos ->
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally)
+                                                        ) {
+                                                            rowPhotos.forEach { photo ->
+                                                                AlbumCoverImage(
+                                                                    photo,
+                                                                    Modifier.size(cell),
+                                                                    cornerRadiusDp = HOME_GALLERY_CORNER_RADIUS_DP
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -2898,30 +2913,49 @@ private fun PhotoEditorApp() {
                                         }
                                     }
                                 }
-                            }
-                            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Box(
-                                    Modifier.weight(1f).fillMaxHeight()
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(SurfaceWarm)
-                                        .clickable { screen = "editAlbums" }
-                                        .padding(12.dp)
+                                Row(
+                                    Modifier.fillMaxWidth().height(homeLayout.albumCardHeightDp.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text("편집한 사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                        AlbumPreviewRow(editAlbums, Modifier.weight(1f).fillMaxWidth())
+                                    Box(
+                                        Modifier.weight(1f).fillMaxHeight()
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(SurfaceWarm)
+                                            .clickable { screen = "editAlbums" }
+                                            .padding(12.dp)
+                                    ) {
+                                        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text("편집한 사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                            AlbumPreviewRow(editAlbums, Modifier.weight(1f).fillMaxWidth())
+                                        }
+                                    }
+                                    Box(
+                                        Modifier.weight(1f).fillMaxHeight()
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(SurfaceWarm)
+                                            .clickable { screen = "uploadAlbums" }
+                                            .padding(12.dp)
+                                    ) {
+                                        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text("용량 조절", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                            AlbumPreviewRow(uploadAlbums, Modifier.weight(1f).fillMaxWidth())
+                                        }
                                     }
                                 }
-                                Box(
-                                    Modifier.weight(1f).fillMaxHeight()
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(SurfaceWarm)
-                                        .clickable { screen = "uploadAlbums" }
-                                        .padding(12.dp)
+                                Spacer(Modifier.weight(1f))
+                                // 화면 맨 아래 메뉴. 백업 화면 안에 [백업 만들기]·[백업 이력] 탭이 있어
+                                // [백업] 하나로 열고(선택 앨범 없이), 이력은 그 안의 탭에서 본다.
+                                Row(
+                                    Modifier.fillMaxWidth().height(homeLayout.menuHeightDp.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text("용량 조절", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                        AlbumPreviewRow(uploadAlbums, Modifier.weight(1f).fillMaxWidth())
+                                    HomeMenuButton("trash", "휴지통", Modifier.weight(1f)) {
+                                        screen = "trash"
+                                    }
+                                    HomeMenuButton("archive", "백업", Modifier.weight(1f)) {
+                                        backupInitialPaths = emptySet()
+                                        backupStartsOnHistory = false
+                                        screen = "backup"
                                     }
                                 }
                             }
@@ -4885,6 +4919,36 @@ private fun AlbumPreviewRow(albums: List<PhotoAlbum>, modifier: Modifier = Modif
     }
 }
 
+/**
+ * 홈 화면 맨 아래 메뉴 버튼([휴지통]·[백업]).
+ * 편집한 사진·용량 조절 카드와 같은 SurfaceWarm 바탕·18dp 모서리에 LineWarm 테두리만 더해
+ * 카드 안에서 눌러야 하는 버튼임을 표시한다. 아이콘은 올리브 Accent, 글자는 Ink.
+ */
+@Composable
+private fun HomeMenuButton(
+    icon: String,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = SurfaceWarm,
+        border = BorderStroke(1.dp, LineWarm)
+    ) {
+        Row(
+            Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            LucideIcon(icon, Modifier.size(18.dp), color = Accent)
+            Spacer(Modifier.width(8.dp))
+            Text(label, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
 @Composable
 private fun BentoPreviewTile(album: PhotoAlbum?, modifier: Modifier = Modifier) {
     Box(modifier.clip(RoundedCornerShape(HOME_GALLERY_CORNER_RADIUS_DP.dp)).background(LineWarm)) {
@@ -6786,7 +6850,7 @@ private fun IconAction(name: String, enabled: Boolean, onClick: () -> Unit) {
 private val CanvasAnimatedIcons = setOf("crop", "tilt", "flip")
 
 @Composable
-private fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color = Ink, strokeWidth: Float = 2f, cropConverge: Float = 0f, tiltDelta: Float = 0f, flipProgress: Float = 0f) {
+internal fun LucideIcon(name: String, modifier: Modifier = Modifier, color: Color = Ink, strokeWidth: Float = 2f, cropConverge: Float = 0f, tiltDelta: Float = 0f, flipProgress: Float = 0f) {
     // 공식 Lucide SVG 원문을 ImageVector로 옮긴 아이콘은 원본 형태 그대로 그린다.
     // color는 Icon의 tint로, strokeWidth는 (이름, 굵기) 조합별 ImageVector로 반영한다.
     // crop/tilt/flip은 도형 좌표가 움직이는 애니메이션(cropConverge·tiltDelta·flipProgress)이 필요해

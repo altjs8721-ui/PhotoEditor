@@ -2920,11 +2920,10 @@ DB에 조용히 기록·동기화되도록 연결했다. 재편집 화면, ZIP �
 [2026-12-05 편집 앨범 ZIP 백업]
 ============================================================
 
-- 편집한 사진 화면의 오른쪽 상단 ⋮ 버튼을 항상 표시한다. 앨범 관리
-  항목의 선택 수 조건은 유지하고, 백업 이력은 앨범 선택 없이 열 수 있다.
-- 백업 화면은 [백업 만들기]와 [백업 이력] 탭으로 구성한다. 앨범 목록에서
-  백업으로 진입하면 선택한 앨범을 미리 체크하고, 백업 화면에서도 대상을
-  변경할 수 있다.
+- 2026-12-06부터 백업 진입은 홈 화면 맨 아래 [백업] 메뉴 하나다(선택 앨범 없이 연다).
+  편집한 사진의 오른쪽 상단 ⋮ 메뉴에서는 [백업]·[백업 이력] 항목을 걷어냈다.
+- 백업 화면은 [백업 만들기]와 [백업 이력] 탭으로 구성한다. 홈 [백업] 메뉴로 들어가면
+  [백업 만들기] 탭이 먼저 보이고, 앨범 목록에서 고른 뒤 체크하는 흐름은 백업 화면 안에서 한다.
 - 앨범당 ZIP 하나를 Download/PhotoEditor/Backups에 저장한다. 파일 이름은
   앨범 이름 + .zip이다. 쉼표·공백·한글은 유지하고, 파일명에 쓸 수 없는
   특수문자는 밑줄로 바꾼다. 같은 이름의 ZIP을 교체하기 전에 확인한다.
@@ -3552,3 +3551,109 @@ AlbumPhotoViewer에서 사진 정보(앨범명 / 해상도·용량)가 Horizonta
      `Dahan Village` 같은 마을 칩이 사라졌는지(칩 수가 줄었는지)
   4) 국내 사진 앨범에서는 위치 칩이 지금처럼 `구암동` 같은 동/구 단위로 뜨는지
   5) 화면 부제(`2026.11.20 — 2026.11.21 · 262장`)는 이전과 같은지
+
+============================================================
+[2026-12-06 홈 메뉴·백업 화면 UI 개편]
+============================================================
+
+1) 무엇을 고쳤나
+
+홈 화면
+- 오른쪽 위 상단 바에서 휴지통 아이콘을 없애고 [설정] 아이콘만 남겼다. 휴지통은
+  화면 맨 아래 메뉴로 옮겨, 누르면 휴지통 화면으로 들어간다(권한 안내는 휴지통
+  화면이 그대로 맡는다).
+- 갤러리 사진 보기 카드가 4×4 정사각형 썸네일 아래에 흰 여백을 남기지 않도록,
+  카드 높이를 4줄 그리드에 필요한 높이(카드 안쪽 여백 + 제목 줄 + 4줄)에 딱
+  맞췄다. 예전에는 `weight(1.7f)`로 화면 높이의 약 63%를 통째로 받아 카드
+  아래에 60dp 넘게 남았다.
+- 편집한 사진 / 용량 조절 카드는 과도하게 키우지 않고 최대 192dp(최소 132dp)로
+  두었다. 남는 높이는 화면 맨 아래 메뉴 위 여백이 된다.
+- 화면 맨 아래에 [휴지통] · [백업] 메뉴를 나란히 두었다(카드와 같은 SurfaceWarm
+  바탕·18dp 모서리에 LineWarm 테두리, 아이콘은 올리브 Accent).
+  · [휴지통] → `screen = "trash"`
+  · [백업] → `backupInitialPaths = emptySet()`, `backupStartsOnHistory = false`,
+    `screen = "backup"` (백업 화면 안에 [백업 만들기]·[백업 이력] 탭이 있다)
+
+편집 앨범 ⋮ 메뉴
+- 상단 `⋮` 더보기 메뉴에서 [백업]과 [백업 이력] 항목을 걷어냈다. 순서는
+  재편집 · 용량 조절 · 이름 변경 · 병합 │ 원본 정리 · 앨범 삭제.
+
+백업 화면
+- "저장 위치 · 다운로드/PhotoEditor/Backups" 안내 줄을 삭제했다.
+- 상단 `백업` 제목 줄 오른쪽에 `folder-symlink` 아이콘 버튼을 두어, 누르면
+  기기 파일 앱에서 Download/PhotoEditor/Backups 폴더를 연다.
+- [백업 만들기] 탭 항목: 앨범 제목은 14sp SemiBold·Ink로 구분하고, `.zip · N장`
+  부제는 12sp Muted로 줄이며 줄 맨 앞에 14dp `folder-archive` 아이콘을 붙였다.
+  `마지막 백업 …` 줄도 11.5sp Muted로 맞췄다.
+- [백업 이력] 탭 항목: 왼쪽 옆(체크박스 자리와 줄 맞춤, 세로 가운데)에 20dp 상태
+  아이콘을 두었다. ZIP이 남아 있으면 `archive`(Accent 올리브), 없으면
+  `archive-x`(Muted 회색)다. 제목은 14sp SemiBold·Ink, 날짜·장수·용량 줄은 12sp
+  Muted로 줄였고, 기존 "파일 없음" 글자 줄은 없앴다(archive-x가 대신한다).
+
+2) 방법
+
+- HomeGallery.kt(순수 계산)
+  · 상수: HOME_CARD_PADDING_DP=18, HOME_CARD_TITLE_DP=26, HOME_CARD_TITLE_GAP_DP=10,
+    HOME_CARD_SPACING_DP=10, HOME_ALBUM_CARD_MAX_DP=192, HOME_ALBUM_CARD_MIN_DP=132,
+    HOME_MENU_HEIGHT_DP=56
+  · homeLayoutDp(availableWidthDp, availableHeightDp, rows) → HomeLayout
+    (cellDp·galleryCardHeightDp·albumCardHeightDp·menuHeightDp·slackDp)
+    - 카드 안쪽 폭으로 칸 크기를 정하고, 화면 높이에서 카드 줄 최소 높이·메뉴·간격을
+      뗀 나머지를 그리드 예산으로 써서 높이가 모자라면 칸이 작아진다(4줄은 그대로 보인다).
+    - 갤러리 카드 높이 = 패딩 36 + 제목 26 + 간격 10 + 4줄 그리드. 그리드 아래 여백 없음.
+    - 카드 줄 높이 = 남는 높이를 최대 192dp까지. 남는 높이는 slack(메뉴 위 여백)이 된다.
+    - 사진이 없으면(rows=0) 4줄짜리 카드와 같은 높이를 쓴다.
+- MainActivity.kt
+  · 홈 화면을 BoxWithConstraints로 감싸 위 homeLayoutDp 결과대로 카드 높이를 고정하고,
+    맨 아래에 HomeMenuButton(휴지통·백업) 두 개와 Spacer(weight 1f)를 두어 메뉴를
+    화면 맨 아래에 붙였다. 썸네일 칸은 계산값과 실제 남은 높이 중 작은 쪽을 쓴다.
+  · 홈 상단 바에서 휴지통 아이콘 제거, `screen == "backup"` 제목 줄에 folder-symlink 버튼 추가.
+  · ⋮ 메뉴의 BACKUP 분기와 "백업 이력" DropdownMenuItem 제거.
+  · LucideIcon을 internal로 열어 BackupScreen에서도 같은 아이콘을 그린다.
+- AlbumOverflowMenu.kt: BACKUP 항목·순서·활성 규칙에서 제거.
+- LucideIcons.kt: `folder-symlink`(2 path), `folder-archive`(4 path: circle을 path로 변환),
+  `archive-x`(4 path: archive와 같은 뚜껑·몸통 + X 두 획) 추가. 사용자가 준 공식 원문 그대로다.
+- BackupScreen.kt
+  · 저장 위치 안내 줄 삭제, openBackupFolder(context): DocumentsContract.buildDocumentUri
+    ("com.android.externalstorage.documents", "primary:Download/PhotoEditor/Backups") +
+    `vnd.android.document/directory`로 ACTION_VIEW → 실패 시
+    DownloadManager.ACTION_VIEW_DOWNLOADS → 둘 다 실패하면 false(화면에서 토스트).
+  · backupHistoryStatusIcon(hasFile)로 상태 아이콘 이름을 정한다(archive / archive-x).
+  · 백업 이력 항목을 Row로 바꿔 왼쪽 48dp 슬롯(체크박스 자리)에 20dp 아이콘을 둔다.
+
+3) 수정 파일
+
+- app/src/main/java/com/photoeditor/app/MainActivity.kt — 홈 카드 높이·맨 아래 메뉴·상단 바,
+  백업 폴더 버튼, ⋮ 메뉴 정리, HomeMenuButton 추가, LucideIcon internal.
+- app/src/main/java/com/photoeditor/app/HomeGallery.kt — 홈 화면 세로 배분 상수·homeLayoutDp.
+- app/src/main/java/com/photoeditor/app/AlbumOverflowMenu.kt — 백업 항목 제거.
+- app/src/main/java/com/photoeditor/app/BackupScreen.kt — 백업/백업 이력 항목 UI, 폴더 바로가기,
+  상태 아이콘.
+- app/src/main/java/com/photoeditor/app/LucideIcons.kt — folder-symlink·folder-archive·archive-x.
+- app/src/test/java/com/photoeditor/app/HomeGalleryTest.kt — homeLayoutDp 검사 5개 추가.
+- app/src/test/java/com/photoeditor/app/LucideIconsTest.kt — 신규 아이콘 3종·상태 아이콘 검사 4개 추가.
+- app/src/test/java/com/photoeditor/app/AlbumOverflowMenuTest.kt — 백업 제거 반영.
+- app/src/test/java/com/photoeditor/app/BackupScreenTest.kt — 새 파일(상태 아이콘·폴더 문서 ID).
+- README.TXT — 이 기록과 백업 진입 경로 서술 갱신.
+
+4) 검증 (2026-12-06, 이 작업 환경)
+
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest --max-workers=1
+  -Pandroid.builder.sdkDownload=false` → BUILD SUCCESSFUL. 전체 346개 중 실패 0.
+  (HomeGalleryTest 12, LucideIconsTest 18, AlbumOverflowMenuTest 10, BackupScreenTest 2)
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug --max-workers=1
+  -Pandroid.builder.sdkDownload=false` → BUILD SUCCESSFUL.
+  APK: app/build/outputs/apk/debug/app-debug.apk
+
+5) 실기기(갤럭시) 확인 항목
+
+1) 홈 갤러리 카드의 4×4 썸네일 아래에 흰 자투리 없이 카드가 딱 끝나는지, 4줄이 잘리지 않는지
+2) 편집한 사진·용량 조절 카드가 예전보다 낮아졌지만 썸네일이 찌그러지지 않는지
+3) 맨 아래 [휴지통]·[백업] 메뉴가 화면 바닥에 붙어 있고, [휴지통]은 휴지통 화면으로,
+   [백업]은 [백업 만들기] 탭이 선택된 채로 열리는지
+4) 휴지통 화면 첫 진입에서 권한 안내가 그대로 나오는지(상단 아이콘 제거 영향 없음)
+5) 편집 앨범 ⋮ 메뉴에 백업·백업 이력이 사라졌는지, 나머지 항목 순서와 활성 조건이 그대로인지
+6) 백업 제목 줄 오른쪽 folder-symlink 버튼으로 Download/PhotoEditor/Backups 폴더가 열리는지
+   (안 되면 다운로드 목록이 열리거나 안내 토스트가 뜨는지)
+7) 백업 이력에서 ZIP이 남은 항목은 올리브 archive, 사라진 항목은 회색 archive-x로 보이고
+   "파일 없음" 글자가 없는지. 열기·공유 버튼은 ZIP이 있을 때만 보이는지

@@ -92,4 +92,78 @@ class HomeGalleryTest {
         assertEquals(0f, homeGalleryCellDp(availableWidthDp = 4f, availableHeightDp = 4f), 0.001f)
         assertEquals(0f, homeGalleryCellDp(availableWidthDp = 292f, availableHeightDp = 300f, columns = 0), 0.001f)
     }
+
+    // --- 홈 화면 세로 배분 ---
+
+    private fun cardHeader() = HOME_CARD_PADDING_DP * 2 + HOME_CARD_TITLE_DP + HOME_CARD_TITLE_GAP_DP
+
+    @Test
+    fun galleryCardIsExactlyAsTallAsItsGrid() {
+        // 갤럭시 세로 화면(폭 360dp, 홈 영역 높이 690dp) 기준.
+        // 카드 높이 = 카드 안쪽 여백 + 제목 줄 + 4줄 그리드. 그리드 아래 자투리 여백이 없어야 한다.
+        val layout = homeLayoutDp(availableWidthDp = 360f, availableHeightDp = 690f, rows = 4)
+        val innerWidth = 360f - HOME_CARD_PADDING_DP * 2
+        val expectedCell = (innerWidth - HOME_GALLERY_GAP_DP * 3) / 4
+        assertEquals(expectedCell, layout.cellDp, 0.001f)
+        assertEquals(
+            cardHeader() + gridHeight(layout.cellDp, HOME_GALLERY_ROWS),
+            layout.galleryCardHeightDp,
+            0.001f
+        )
+        // 예전 weight(1.7f)처럼 화면 높이의 절반을 넘게 먹지 않는다.
+        assertTrue(layout.galleryCardHeightDp < 400f)
+    }
+
+    @Test
+    fun lowerCardsStayModerateAndLeaveTheMenuAtTheBottom() {
+        val layout = homeLayoutDp(availableWidthDp = 360f, availableHeightDp = 690f, rows = 4)
+        assertTrue(
+            "편집한 사진·용량 조절 카드가 과도하게 커졌다: ${layout.albumCardHeightDp}",
+            layout.albumCardHeightDp <= HOME_ALBUM_CARD_MAX_DP
+        )
+        assertTrue("카드가 사라졌다: ${layout.albumCardHeightDp}", layout.albumCardHeightDp >= 140f)
+        assertEquals(HOME_MENU_HEIGHT_DP, layout.menuHeightDp, 0.001f)
+        // 카드·카드 줄·여백·메뉴가 홈 영역 높이를 넘지 않는다.
+        val total = layout.galleryCardHeightDp + layout.albumCardHeightDp +
+            layout.menuHeightDp + layout.slackDp + HOME_CARD_SPACING_DP * 3
+        assertTrue("홈 영역을 넘었다: $total", total <= 690f + 0.001f)
+    }
+
+    @Test
+    fun tallerScreensKeepTheLowerCardsCapped() {
+        // 화면이 커져도 아래 두 카드는 최대 높이를 넘지 않고, 남는 높이는 메뉴 위 여백이 된다.
+        val layout = homeLayoutDp(availableWidthDp = 412f, availableHeightDp = 880f, rows = 4)
+        assertEquals(HOME_ALBUM_CARD_MAX_DP, layout.albumCardHeightDp, 0.001f)
+        assertTrue("남는 높이가 여백으로 가지 않았다", layout.slackDp > 0f)
+    }
+
+    @Test
+    fun shortScreensShrinkTheGridInsteadOfOverflowing() {
+        // 높이가 모자라면 칸을 줄여 4줄을 그대로 보여 주고, 메뉴는 화면 안에 남는다.
+        val layout = homeLayoutDp(availableWidthDp = 320f, availableHeightDp = 470f, rows = 4)
+        assertTrue("칸 크기는 0보다 커야 한다", layout.cellDp > 0f)
+        assertTrue(
+            "4줄이 카드를 넘지 않는다",
+            gridHeight(layout.cellDp, HOME_GALLERY_ROWS) <= layout.galleryCardHeightDp + 0.001f
+        )
+        assertEquals(0f, layout.slackDp, 0.001f)
+        val total = layout.galleryCardHeightDp + layout.albumCardHeightDp +
+            layout.menuHeightDp + HOME_CARD_SPACING_DP * 3
+        assertTrue("홈 영역을 넘었다: $total", total <= 470f + 0.001f)
+    }
+
+    @Test
+    fun fewerPhotosShrinkTheGalleryCardToTheRowsTheyUse() {
+        val full = homeLayoutDp(availableWidthDp = 360f, availableHeightDp = 690f, rows = 4)
+        val twoRows = homeLayoutDp(availableWidthDp = 360f, availableHeightDp = 690f, rows = 2)
+        assertEquals(
+            full.galleryCardHeightDp - (gridHeight(full.cellDp, 4) - gridHeight(twoRows.cellDp, 2)),
+            twoRows.galleryCardHeightDp,
+            0.001f
+        )
+        assertTrue(twoRows.galleryCardHeightDp < full.galleryCardHeightDp)
+        // 사진이 없을 때는 4줄짜리 카드와 같은 모양을 유지한다(빈 카드가 흘러내리지 않게).
+        val empty = homeLayoutDp(availableWidthDp = 360f, availableHeightDp = 690f, rows = 0)
+        assertEquals(full.galleryCardHeightDp, empty.galleryCardHeightDp, 0.001f)
+    }
 }

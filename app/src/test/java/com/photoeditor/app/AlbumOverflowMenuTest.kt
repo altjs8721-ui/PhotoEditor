@@ -14,7 +14,7 @@ class AlbumOverflowMenuTest {
     @Test
     fun menuKeepsTheAgreedOrder() {
         assertEquals(
-            listOf("재편집", "백업", "용량 조절", "이름 변경", "병합", "원본 정리", "앨범 삭제"),
+            listOf("재편집", "용량 조절", "이름 변경", "병합", "원본 정리", "앨범 삭제"),
             ALBUM_OVERFLOW_ORDER.map { it.label }
         )
     }
@@ -22,13 +22,21 @@ class AlbumOverflowMenuTest {
     @Test
     fun everyMenuItemsUsesItsLucideIcon() {
         assertEquals(
-            listOf("pencil-line", "archive", "scaling", "pencil-line", "merge", "shredder", "trash"),
+            listOf("pencil-line", "scaling", "pencil-line", "merge", "shredder", "trash"),
             ALBUM_OVERFLOW_ORDER.map { it.icon }
         )
         // 메뉴에 쓰는 아이콘은 모두 등록되어 있어야 한다(없으면 아이콘이 없이 글자만 나온다).
         ALBUM_OVERFLOW_ORDER.forEach { action ->
             assertTrue("${action.label} 아이콘(${action.icon})이 없습니다", LucideIcons.has(action.icon))
         }
+    }
+
+    @Test
+    fun backupIsNoLongerInTheAlbumOverflowMenu() {
+        // 백업·백업 이력은 ⋮ 메뉴에서 걷어내고 홈 화면 맨 아래 [백업] 메뉴로 옮겼다.
+        assertFalse(ALBUM_OVERFLOW_ORDER.any { it.label == "백업" })
+        assertFalse(ALBUM_OVERFLOW_ORDER.any { it.label == "백업 이력" })
+        assertFalse(AlbumOverflowAction.entries.any { it.label.contains("백업") })
     }
 
     @Test
@@ -41,7 +49,6 @@ class AlbumOverflowMenuTest {
         assertEquals(
             listOf(
                 AlbumOverflowAction.REEDIT,
-                AlbumOverflowAction.BACKUP,
                 AlbumOverflowAction.RESIZE,
                 AlbumOverflowAction.RENAME,
                 AlbumOverflowAction.MERGE
@@ -65,12 +72,10 @@ class AlbumOverflowMenuTest {
     }
 
     @Test
-    fun backupAndDeleteNeedAtLeastOneAlbum() {
+    fun deleteNeedsAtLeastOneAlbum() {
         for (count in 0..3) {
-            assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.BACKUP, count) == (count > 0))
             assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.DELETE, count) == (count > 0))
         }
-        assertFalse(isAlbumOverflowActionEnabled(AlbumOverflowAction.BACKUP, 0))
         assertFalse(isAlbumOverflowActionEnabled(AlbumOverflowAction.DELETE, 0))
     }
 

@@ -3,14 +3,17 @@ package com.photoeditor.app
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
@@ -35,7 +38,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.photoeditor.app.data.BackupHistoryEntity
 import com.photoeditor.app.data.EditHistoryStore
 import java.text.DateFormat
@@ -201,9 +206,6 @@ internal fun BackupScreen(
         } else {
             val selectedCount = albums.count { it.path in selected }
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                item {
-                    Text("저장 위치 · 다운로드/PhotoEditor/Backups", Modifier.padding(16.dp))
-                }
                 if (albums.isEmpty()) {
                     item { Text("백업할 편집 앨범이 없습니다.", Modifier.padding(16.dp)) }
                 }
@@ -221,9 +223,20 @@ internal fun BackupScreen(
                     ) {
                         Checkbox(checked = checked, onCheckedChange = null, enabled = !working)
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(album.name)
+                            // 앨범 제목은 크기는 그대로 두고 색·굵기로만 구분한다.
+                            Text(album.name, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             val bytes = plan?.let { " · ${formatBytes(it.totalBytes)}" }.orEmpty()
-                            Text("${album.zipName} · ${album.photoUris.size}장$bytes")
+                            // .zip · N장 부제는 작고 연하게 줄이고, 줄 말 앞에 작은 folder-archive 아이콘을 붙인다.
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                LucideIcon("folder-archive", Modifier.size(14.dp), color = Muted)
+                                Text(
+                                    "${album.zipName} · ${album.photoUris.size}장$bytes",
+                                    color = Muted, fontSize = 12.sp
+                                )
+                            }
                             if (latest != null) {
                                 val unchanged = latest.uri != null && plan?.signature == latest.entry.contentSignature
                                 val suffix = when {
@@ -231,7 +244,10 @@ internal fun BackupScreen(
                                     unchanged -> " · 변경 없음"
                                     else -> ""
                                 }
-                                Text("마지막 백업 ${formatDate(latest.entry.backedUpAt)}$suffix")
+                                Text(
+                                    "마지막 백업 ${formatDate(latest.entry.backedUpAt)}$suffix",
+                                    color = Muted, fontSize = 11.5.sp
+                                )
                             }
                         }
                     }
@@ -278,15 +294,33 @@ private fun BackupHistoryList(
             history.isEmpty() -> item { Text("백업 이력이 없습니다.", Modifier.padding(16.dp)) }
             else -> items(history, key = { it.entry.id }) { item ->
                 val entry = item.entry
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(entry.zipFileName)
-                    Text("${formatDate(entry.backedUpAt)} · ${entry.photoCount}장 · ${formatBytes(entry.totalSizeBytes)}")
-                    if (item.uri == null) {
-                        Text("파일 없음")
-                    } else {
-                        Row {
-                            TextButton(onClick = { open(item, false) }) { Text("열기") }
-                            TextButton(onClick = { open(item, true) }) { Text("공유") }
+                val hasFile = item.uri != null
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // 왼쪽 옆: 백업 만들기 탭의 체크박스 자리(48dp 슬롭)와 가로 위치를 맞추고,
+                    // 18.dp~20.dp 상태 아이콘을 세로 가운데에 둔다.
+                    //  ZIP 남아 있음 = archive(올리브 Accent), ZIP 손실 = archive-x(회색 Muted).
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        LucideIcon(
+                            backupHistoryStatusIcon(hasFile),
+                            Modifier.size(20.dp),
+                            color = if (hasFile) Accent else Muted
+                        )
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(entry.zipFileName, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "${formatDate(entry.backedUpAt)} · ${entry.photoCount}장 · ${formatBytes(entry.totalSizeBytes)}",
+                            color = Muted, fontSize = 12.sp
+                        )
+                        if (hasFile) {
+                            Row {
+                                TextButton(onClick = { open(item, false) }) { Text("열기") }
+                                TextButton(onClick = { open(item, true) }) { Text("공유") }
+                            }
                         }
                     }
                 }
@@ -299,6 +333,42 @@ private fun BackupHistoryList(
 
 private fun formatDate(millis: Long): String =
     DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(millis))
+
+/**
+ * 백업 이력 항목 왼쪽의 상태 아이콘.
+ * ZIP 파일이 남아 있으면 `archive`, 파일이 없어졌으면 `archive-x`.
+ */
+internal fun backupHistoryStatusIcon(hasFile: Boolean): String = if (hasFile) "archive" else "archive-x"
+
+/** 백업 ZIP이 저장되는 폴더(기본 저장소 Download/PhotoEditor/Backups)의 문서 ID. */
+internal const val BACKUP_FOLDER_DOCUMENT_ID = "primary:Download/PhotoEditor/Backups"
+
+/** 기기 파일 앱에서 폴더를 열 때 쓰는 document 디렉터리 MIME 타입. */
+internal const val BACKUP_FOLDER_MIME = "vnd.android.document/directory"
+
+/** 외부 저장소 문서 제공자(기기 파일 앱)의 authority. */
+internal const val BACKUP_FOLDER_AUTHORITY = "com.android.externalstorage.documents"
+
+/**
+ * Download/PhotoEditor/Backups 폴더를 기기 파일 앱에서 열도록 시도한다.
+ *
+ * 1) 외부 저장소 문서 제공자의 디렉터리 URI(primary:Download/PhotoEditor/Backups)로 연다.
+ * 2) 그 URI를 처리할 앱이 없으면 다운로드 목록(DownloadManager.ACTION_VIEW_DOWNLOADS)을 연다.
+ * 3) 둘 다 실패하면 false를 돌려주고, 화면에서 안내 토스트를 띄운다.
+ */
+internal fun openBackupFolder(context: Context): Boolean {
+    val folder = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(
+            DocumentsContract.buildDocumentUri(BACKUP_FOLDER_AUTHORITY, BACKUP_FOLDER_DOCUMENT_ID),
+            BACKUP_FOLDER_MIME
+        )
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    if (runCatching { context.startActivity(folder) }.isSuccess) return true
+
+    val downloads = Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    return runCatching { context.startActivity(downloads) }.isSuccess
+}
 
 private fun launchZip(context: Context, uri: Uri, share: Boolean): Boolean {
     val intent = if (share) {

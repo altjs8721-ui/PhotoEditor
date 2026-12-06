@@ -203,6 +203,53 @@ class LucideIconsTest {
     }
 
     @Test
+    fun folderSymlinkKeepsTheOfficialLucideForm() {
+        // 백업 폴더 바로가기 아이콘: 장미선 님이 준 공식 Lucide folder-symlink 원문 2개 path
+        assertEquals(
+            listOf(
+                "M2 9.35V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h7",
+                "m8 16 3-3-3-3"
+            ),
+            LUCIDE_SVG_PATHS.getValue("folder-symlink")
+        )
+        assertEquals(2, LucideIcons.get("folder-symlink")!!.root.size)
+    }
+
+    @Test
+    fun folderArchiveKeepsTheOfficialLucideForm() {
+        // 백업 만들기 탭 .zip 부제 아이콘: 폴더 + 오른쪽 아래 지퍼 원. circle은 path로 옮겼다.
+        val paths = LUCIDE_SVG_PATHS.getValue("folder-archive")
+        assertEquals(4, paths.size)
+        assertEquals("M15 17a2 2 0 1 0 0 4a2 2 0 1 0 0-4Z", paths[0])
+        assertEquals(
+            "M20.9 19.8A2 2 0 0 0 22 18V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h5.1",
+            paths[1]
+        )
+        assertEquals(listOf("M15 11v-1", "M15 17v-2"), paths.drop(2))
+        assertEquals(4, LucideIcons.get("folder-archive")!!.root.size)
+    }
+
+    @Test
+    fun archiveXKeepsTheOfficialLucideForm() {
+        // 백업 이력에서 ZIP 파일이 없어진 항목: archive 몸통 + X 두 획
+        val paths = LUCIDE_SVG_PATHS.getValue("archive-x")
+        assertEquals(4, paths.size)
+        assertEquals(LUCIDE_SVG_PATHS.getValue("archive")[0], paths[0])
+        assertEquals(LUCIDE_SVG_PATHS.getValue("archive")[1], paths[1])
+        assertEquals(listOf("m9.5 17 5-5", "m9.5 12 5 5"), paths.drop(2))
+        assertEquals(4, LucideIcons.get("archive-x")!!.root.size)
+    }
+
+    @Test
+    fun backupHistoryStatusIconsAreRegistered() {
+        // 백업 이력 왼쪽 상태 아이콘 두 가지가 모두 LucideIcons에 있어야 한다.
+        assertTrue(LucideIcons.has(backupHistoryStatusIcon(hasFile = true)))
+        assertTrue(LucideIcons.has(backupHistoryStatusIcon(hasFile = false)))
+        assertEquals("archive", backupHistoryStatusIcon(hasFile = true))
+        assertEquals("archive-x", backupHistoryStatusIcon(hasFile = false))
+    }
+
+    @Test
     fun circleAndRectIconsKeepTheirSubPaths() {
         assertEquals(3, LUCIDE_SVG_PATHS.getValue("map-pinned").size)
         assertEquals(2, LUCIDE_SVG_PATHS.getValue("settings").size)

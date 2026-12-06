@@ -3458,8 +3458,8 @@ private fun PhotoEditorApp() {
                                         state = trashAlbumGridState,
                                         modifier = Modifier.weight(1f).fillMaxWidth().dragRangeSelect(trashAlbumDrag),
                                         contentPadding = PaddingValues(bottom = if (albumSelection.isNotEmpty()) 112.dp else 8.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp),
+                                        verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)
                                     ) {
                                         items(album.photos, key = { it.uri.toString() }) { photo ->
                                             TrashPhotoCard(
@@ -4418,15 +4418,15 @@ private fun RestoredPreviewContent(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp),
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 visibleLocations.forEach { location ->
                     item(key = location.relativePath.ifBlank { "gallery" }) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)) {
                             RestoredLocationHeader(location, onOpen = { onOpenLocation(location) })
                             location.photos.chunked(3).forEach { rowPhotos ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)) {
                                     rowPhotos.forEach { photo ->
                                         RestoredPhotoTile(photo, Modifier.weight(1f)) { onOpenPhoto(photo) }
                                     }

@@ -1,0 +1,62 @@
+package com.photoeditor.app
+
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+
+/**
+ * 앱 전체 미니멀 디자인 수치.
+ *
+ * 홈·갤러리·앨범 목록·앨범 상세·휴지통·백업·편집 화면이 같은 값을 쓴다.
+ * 화면마다 숫자를 따로 적지 않고 이 상수들을 참조해, 한 곳만 고치면 전체가 함께 바뀌게 한다.
+ *
+ * - 카드·섹션(컨테이너): 모서리 [CARD_CORNER_DP], 테두리 없음, 안쪽 여백 [CARD_PADDING_DP],
+ *   카드 사이 간격 [CARD_GAP_DP]
+ * - 사진 썸네일: 모서리 [PHOTO_CORNER_DP], 사진 사이 간격 [PHOTO_GAP_DP]
+ * - 카드·섹션·목록 항목 제목: [SectionTitleStyle] (나눔바른고딕 13sp SemiBold)
+ *
+ * 색은 [AppColors]의 팔레트를 그대로 쓴다(이 파일은 수치와 글꼴만 정한다).
+ */
+
+/** 카드·섹션·컨테이너의 모서리 곡률(dp). */
+internal const val CARD_CORNER_DP = 5f
+
+/** 카드와 카드 사이의 가로·세로 간격(dp). */
+internal const val CARD_GAP_DP = 2f
+
+/** 카드 안쪽 여백(dp). */
+internal const val CARD_PADDING_DP = 12f
+
+/** 사진 썸네일의 모서리 곡률(dp). */
+internal const val PHOTO_CORNER_DP = 3f
+
+/** 사진과 사진 사이의 가로·세로 간격(dp). */
+internal const val PHOTO_GAP_DP = 1f
+
+/** 카드·섹션·목록 항목 제목의 글자 크기(sp). */
+internal const val TITLE_SP = 13
+
+/**
+ * 앱 글꼴: 나눔바른고딕 (NAVER, SIL Open Font License).
+ *
+ * `res/font`에 넣은 NanumBarunGothic 원본 TTF(Regular/Bold)를 그대로 쓴다.
+ * SemiBold(600)는 Bold 파일을 물려 쓰고, 굵기 목록에 없으면 Compose가 가장 가까운 굵기를 고른다.
+ */
+internal val NanumBarunGothic = FontFamily(
+    Font(R.font.nanum_barun_gothic, FontWeight.Normal),
+    Font(R.font.nanum_barun_gothic_bold, FontWeight.SemiBold),
+    Font(R.font.nanum_barun_gothic_bold, FontWeight.Bold)
+)
+
+/**
+ * 카드·섹션·목록 항목 제목 스타일: 나눔바른고딕 13sp SemiBold(600).
+ * 색은 `Text(style = SectionTitleStyle, color = Ink)`처럼 부르는 쪽에서 정한다.
+ * (상단 큰 페이지 헤더는 화면 계층상 기존 크기를 쓰고 글꼴만 나눔바른고딕이 적용된다.)
+ */
+internal val SectionTitleStyle = TextStyle(
+    fontFamily = NanumBarunGothic,
+    fontSize = TITLE_SP.sp,
+    fontWeight = FontWeight.SemiBold
+)

@@ -31,11 +31,11 @@ import java.util.TimeZone
 /** 벤토 그리드의 기본 열 수. */
 internal const val BENTO_COLUMNS = 4
 
-/** 사진 칸 사이(가로·세로) 간격(dp). */
-internal const val BENTO_GAP_DP = 1.5f
+/** 사진 칸 사이(가로·세로) 간격(dp). 앱 전체 사진 간격([PHOTO_GAP_DP] 1dp)과 같다. */
+internal const val BENTO_GAP_DP = PHOTO_GAP_DP
 
-/** 사진 칸 모서리 라운드 반경(dp). 사진 크기와 관계없이 같다. */
-internal const val BENTO_CORNER_RADIUS_DP = 3f
+/** 사진 칸 모서리 라운드 반경(dp). 사진 크기와 관계없이 같다([PHOTO_CORNER_DP]). */
+internal const val BENTO_CORNER_RADIUS_DP = PHOTO_CORNER_DP
 
 /**
  * 밴드 안에서 사진 한 장이 차지하는 자리.
@@ -314,7 +314,7 @@ internal fun bentoItemBounds(
 
 /**
  * 날짜가 바뀌는 지점 위에 두는 세로 여백(dp). 구분선은 쓰지 않는다.
- * LazyColumn 항목 사이 간격([BENTO_GAP_DP])이 한 번 더 붙어 실제로는 약 19.5dp가 된다.
+ * LazyColumn 항목 사이 간격([BENTO_GAP_DP])이 한 번 더 붙어 실제로는 약 19dp가 된다.
  */
 internal const val GALLERY_DATE_SECTION_SPACING_DP = 18f
 

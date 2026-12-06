@@ -2453,6 +2453,7 @@ private fun PhotoEditorApp() {
         )
         if (showExitDialog) {
             AlertDialog(
+                shape = RoundedCornerShape(CARD_CORNER_DP.dp),
                 onDismissRequest = { showExitDialog = false },
                 title = { Text("편집 모드를 종료할까요?") },
                 text = { Text("현재 사진의 변경사항은 저장되지 않습니다.") },
@@ -2536,7 +2537,7 @@ private fun PhotoEditorApp() {
                 SnackbarHost(hostState = restoreSnackbarHost) { data ->
                     Snackbar(
                         snackbarData = data,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(CARD_CORNER_DP.dp),
                         containerColor = Ink,
                         contentColor = Color.White,
                         actionContentColor = Color(0xFF9FC2FF),
@@ -2710,7 +2711,7 @@ private fun PhotoEditorApp() {
                             DropdownMenu(
                                 expanded = showAlbumOverflowMenu,
                                 onDismissRequest = { showAlbumOverflowMenu = false },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(CARD_CORNER_DP.dp),
                                 containerColor = SurfaceWarm
                             ) {
                                 ALBUM_OVERFLOW_ORDER.forEach { action ->
@@ -2805,7 +2806,7 @@ private fun PhotoEditorApp() {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 LucideIcon("folder", Modifier.size(24.dp))
-                                Text("표시할 폴더 선택", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                Text("표시할 폴더 선택", color = Ink, style = SectionTitleStyle)
                             }
                         }
                     }
@@ -2835,7 +2836,7 @@ private fun PhotoEditorApp() {
                                                 verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text(
                                                     folder.substringAfterLast('/').ifBlank { folder },
-                                                    color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold
+                                                    color = Ink, style = SectionTitleStyle
                                                 )
                                                 Text(folder, color = Muted, fontSize = 12.sp)
                                             }
@@ -2861,7 +2862,7 @@ private fun PhotoEditorApp() {
                             ) {
                                 Box(
                                     Modifier.fillMaxWidth().height(homeLayout.galleryCardHeightDp.dp)
-                                        .clip(RoundedCornerShape(18.dp))
+                                        .clip(RoundedCornerShape(CARD_CORNER_DP.dp))
                                         .background(SurfaceWarm)
                                         .clickable { screen = "gallery" }
                                         .padding(HOME_CARD_PADDING_DP.dp)
@@ -2872,7 +2873,7 @@ private fun PhotoEditorApp() {
                                         // (글자 높이 추정이 몇 dp 어긋나도 아래 자투리 여백이 생기지 않는다.)
                                         verticalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Text("갤러리 사진 보기", color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                                        Text("갤러리 사진 보기", color = Ink, style = SectionTitleStyle)
                                         if (loading) {
                                             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                                                 CircularProgressIndicator(color = Accent)
@@ -2915,29 +2916,29 @@ private fun PhotoEditorApp() {
                                 }
                                 Row(
                                     Modifier.fillMaxWidth().height(homeLayout.albumCardHeightDp.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)
                                 ) {
                                     Box(
                                         Modifier.weight(1f).fillMaxHeight()
-                                            .clip(RoundedCornerShape(18.dp))
+                                            .clip(RoundedCornerShape(CARD_CORNER_DP.dp))
                                             .background(SurfaceWarm)
                                             .clickable { screen = "editAlbums" }
-                                            .padding(12.dp)
+                                            .padding(CARD_PADDING_DP.dp)
                                     ) {
                                         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text("편집한 사진", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                            Text("편집한 사진", color = Ink, style = SectionTitleStyle)
                                             AlbumPreviewRow(editAlbums, Modifier.weight(1f).fillMaxWidth())
                                         }
                                     }
                                     Box(
                                         Modifier.weight(1f).fillMaxHeight()
-                                            .clip(RoundedCornerShape(18.dp))
+                                            .clip(RoundedCornerShape(CARD_CORNER_DP.dp))
                                             .background(SurfaceWarm)
                                             .clickable { screen = "uploadAlbums" }
-                                            .padding(12.dp)
+                                            .padding(CARD_PADDING_DP.dp)
                                     ) {
                                         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text("용량 조절", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                            Text("용량 조절", color = Ink, style = SectionTitleStyle)
                                             AlbumPreviewRow(uploadAlbums, Modifier.weight(1f).fillMaxWidth())
                                         }
                                     }
@@ -2947,7 +2948,7 @@ private fun PhotoEditorApp() {
                                 // [백업] 하나로 열고(선택 앨범 없이), 이력은 그 안의 탭에서 본다.
                                 Row(
                                     Modifier.fillMaxWidth().height(homeLayout.menuHeightDp.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)
                                 ) {
                                     HomeMenuButton("trash", "휴지통", Modifier.weight(1f)) {
                                         screen = "trash"
@@ -3157,8 +3158,8 @@ private fun PhotoEditorApp() {
                                 columns = GridCells.Fixed(2),
                                 state = albumGridState,
                                 modifier = Modifier.fillMaxSize().dragRangeSelect(albumDrag),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp),
+                                verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)
                             ) {
                                 items(albums.size, key = { albums[it].relativePath }, span = { index ->
                                     androidx.compose.foundation.lazy.grid.GridItemSpan(if (index % 3 == 0) 2 else 1)
@@ -3167,7 +3168,7 @@ private fun PhotoEditorApp() {
                                     val wide = index % 3 == 0
                                     val isAlbumSelected = album.relativePath in selectedAlbumPaths
                                     Column(
-                                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                        Modifier.fillMaxWidth().clip(RoundedCornerShape(CARD_CORNER_DP.dp))
                                             .background(if (isAlbumSelected) AccentSoft else SurfaceWarm)
                                             .pointerInput(album.relativePath, albumManagementMode) {
                                                 // 길게 누르기·드래그 선택은 그리드 전체 제스처가 맡는다.
@@ -3185,8 +3186,7 @@ private fun PhotoEditorApp() {
                                                     }
                                                 )
                                             }
-                                            .then(if (isAlbumSelected) Modifier.border(2.dp, Accent, RoundedCornerShape(14.dp)) else Modifier)
-                                            .padding(10.dp),
+                                            .padding(CARD_PADDING_DP.dp),
                                         verticalArrangement = Arrangement.spacedBy(7.dp)
                                     ) {
                                         val resizeState = if (screen == "uploadAlbums") {
@@ -3225,8 +3225,7 @@ private fun PhotoEditorApp() {
                                                     album.name,
                                                     modifier = Modifier.padding(start = 5.dp).weight(1f, fill = false),
                                                     color = Ink,
-                                                    fontSize = 14.sp,
-                                                    fontWeight = FontWeight.SemiBold
+                                                    style = SectionTitleStyle
                                                 )
                                             }
                                             // 제목 아래 칩: 압축 전에는 지금 용량, 압축을 마치면 "압축 전 → 지금".
@@ -3240,15 +3239,6 @@ private fun PhotoEditorApp() {
                                                             if (resizeState.compressed) AccentSoft else SurfaceMuted,
                                                             RoundedCornerShape(50)
                                                         )
-                                                        .border(
-                                                            1.dp,
-                                                            if (resizeState.compressed) {
-                                                                Accent.copy(alpha = 0.35f)
-                                                            } else {
-                                                                LineWarm
-                                                            },
-                                                            RoundedCornerShape(50)
-                                                        )
                                                         .padding(horizontal = 7.dp, vertical = 3.dp),
                                                     color = if (resizeState.compressed) Accent else Muted,
                                                     fontSize = 11.sp,
@@ -3260,7 +3250,7 @@ private fun PhotoEditorApp() {
                                                 )
                                             }
                                         } else {
-                                            Text(album.name, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(album.name, color = Ink, style = SectionTitleStyle)
                                         }
                                     }
                                 }
@@ -3445,10 +3435,9 @@ private fun PhotoEditorApp() {
                                     // 앨범 전체 [앨범 복원]/[영구 삭제]는 숨겨 동작을 헷갈리지 않게 한다.
                                     Row(
                                         Modifier.fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(RoundedCornerShape(CARD_CORNER_DP.dp))
                                             .background(SurfaceWarm)
-                                            .border(1.dp, LineWarm, RoundedCornerShape(12.dp))
-                                            .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                                            .padding(start = CARD_PADDING_DP.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
@@ -3561,6 +3550,7 @@ private fun PhotoEditorApp() {
 
     if (showNewAlbumDialog) {
         AlertDialog(
+            shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { showNewAlbumDialog = false; editorQueue = emptyList(); editorIndex = 0; activeEditAlbumPath = null },
             title = { Text("앨범명 설정") },
             text = {
@@ -3637,6 +3627,7 @@ private fun PhotoEditorApp() {
 
     if (showRenameAlbumDialog) {
         AlertDialog(
+            shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { showRenameAlbumDialog = false },
             title = { Text("앨범명 변경") },
             text = {
@@ -3718,6 +3709,7 @@ private fun PhotoEditorApp() {
             .filter { it.isNotBlank() && it !in dateTokens && it !in locationTokens }
         val mergePhotoCount = photos.count { it.relativePath in mergeAlbumPaths }
         AlertDialog(
+            shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { if (!mergeInProgress) showMergeAlbumsDialog = false },
             title = { Text("앨범 ${mergeAlbumPaths.size}개 병합") },
             text = {
@@ -3802,6 +3794,7 @@ private fun PhotoEditorApp() {
             else -> "합계 ${formatBytes(targetBytes)} 이하"
         }
         AlertDialog(
+            shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { showResizeDialog = false },
             title = { Text("용량 조절") },
             text = {
@@ -3899,6 +3892,7 @@ private fun PhotoEditorApp() {
     if (resizeRunning) {
         // 압축하는 동안에는 닫을 수 없는 진행 팝업("압축 중... (3/12)")을 띄운다.
         AlertDialog(
+            shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = {},
             properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
             title = { Text("용량 조절") },
@@ -3919,6 +3913,7 @@ private fun PhotoEditorApp() {
             else PhotoAlbum(path.trimEnd('/').substringAfterLast('/'), path, albumPhotosForDelete)
         }
         AlertDialog(
+            shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { showDeleteAlbumDialog = false },
             title = { Text(if (targetAlbums.size == 1) "${targetAlbums.first().name}을 정말로 삭제하시겠습니까?" else "선택한 ${targetAlbums.size}개 앨범을 정말로 삭제하시겠습니까?") },
             confirmButton = {
@@ -3934,6 +3929,7 @@ private fun PhotoEditorApp() {
     if (showCleanupOriginalsDialog) {
         // 편집본은 그대로 두고, 그 편집본을 만든 원본만 시스템 휴지통으로 보내는 확인 팝업.
         AlertDialog(
+            shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { showCleanupOriginalsDialog = false },
             title = { Text("원본 사진을 정리할까요?") },
             text = {
@@ -3983,6 +3979,7 @@ private fun PhotoEditorApp() {
     if (showTrashPhotoDialog) {
         selectedTrashPhoto?.let { photo ->
             AlertDialog(
+                shape = RoundedCornerShape(CARD_CORNER_DP.dp),
                 onDismissRequest = { showTrashPhotoDialog = false; selectedTrashPhoto = null },
                 title = { Text(photo.name, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                 text = {
@@ -4023,6 +4020,7 @@ private fun PhotoEditorApp() {
     if (showRestoredPhotoDialog) {
         selectedRestoredPhoto?.let { photo ->
             AlertDialog(
+                shape = RoundedCornerShape(CARD_CORNER_DP.dp),
                 onDismissRequest = { showRestoredPhotoDialog = false; selectedRestoredPhoto = null },
                 title = { Text(photo.entry.name, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                 text = {
@@ -4068,6 +4066,7 @@ private fun PhotoEditorApp() {
 
     if (showPermanentDeleteDialog) {
         AlertDialog(
+            shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { showPermanentDeleteDialog = false },
             title = { Text("영구 삭제하시겠습니까?") },
             text = {
@@ -4103,7 +4102,7 @@ private fun PhotoEditorApp() {
     }
 
     infoMessage?.let { message ->
-        AlertDialog(onDismissRequest = { infoMessage = null }, title = { Text("안내") }, text = { Text(message) }, confirmButton = { TextButton(onClick = { infoMessage = null }) { Text("확인") } })
+        AlertDialog(shape = RoundedCornerShape(CARD_CORNER_DP.dp), onDismissRequest = { infoMessage = null }, title = { Text("안내") }, text = { Text(message) }, confirmButton = { TextButton(onClick = { infoMessage = null }) { Text("확인") } })
     }
 }
 
@@ -4232,8 +4231,8 @@ private fun TrashScreenContent(
                     state = trashGridState,
                     modifier = Modifier.fillMaxSize().dragRangeSelect(trashDrag),
                     contentPadding = PaddingValues(bottom = if (selectionMode) 112.dp else 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp),
+                    verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)
                 ) {
                     item(key = "trash-tabs", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(6) }) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4377,9 +4376,9 @@ private fun RestoredPreviewContent(
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(CARD_CORNER_DP.dp))
                 .background(SurfaceWarm)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = CARD_PADDING_DP.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -4457,7 +4456,7 @@ private fun RestoredLocationHeader(location: RestoredLocation, onOpen: () -> Uni
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(
-            Modifier.clip(RoundedCornerShape(7.dp)).background(badgeBackground)
+            Modifier.clip(RoundedCornerShape(CARD_CORNER_DP.dp)).background(badgeBackground)
                 .padding(horizontal = 7.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -4471,7 +4470,7 @@ private fun RestoredLocationHeader(location: RestoredLocation, onOpen: () -> Uni
         Spacer(Modifier.width(6.dp))
         Row(Modifier.weight(1f), verticalAlignment = Alignment.Bottom) {
             Text(
-                location.name, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                location.name, color = Ink, style = SectionTitleStyle,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
@@ -4501,7 +4500,7 @@ private fun RestoredPhotoTile(
     onClick: () -> Unit
 ) {
     Column(
-        modifier.clip(RoundedCornerShape(10.dp)).background(SurfaceWarm)
+        modifier.clip(RoundedCornerShape(PHOTO_CORNER_DP.dp)).background(SurfaceWarm)
             .clickable(onClick = onClick)
             .padding(4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -4548,9 +4547,8 @@ private fun SlimSelectionBar(
         ) {
             Surface(
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(CARD_CORNER_DP.dp),
                 color = SurfaceWarm,
-                border = BorderStroke(1.dp, LineWarm),
                 shadowElevation = 6.dp
             ) {
                 Row(
@@ -4616,7 +4614,6 @@ private fun SlimBarDestructiveButton(
     Row(
         Modifier.clip(RoundedCornerShape(50))
             .background(Color(0xFFFFEEEE))
-            .border(1.dp, Color(0xFFF3D3D3), RoundedCornerShape(50))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -4696,9 +4693,8 @@ private fun TrashFilterTab(
     onClick: () -> Unit
 ) {
     Row(
-        modifier.clip(RoundedCornerShape(12.dp))
+        modifier.clip(RoundedCornerShape(CARD_CORNER_DP.dp))
             .background(if (selected) AccentSoft else SurfaceWarm)
-            .border(if (selected) 1.dp else 0.dp, if (selected) Accent else Color.Transparent, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick).padding(vertical = 10.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
@@ -4722,12 +4718,11 @@ private fun TrashAlbumCard(
     onOpen: () -> Unit
 ) {
     Column(
-        modifier.clip(RoundedCornerShape(14.dp))
+        modifier.clip(RoundedCornerShape(CARD_CORNER_DP.dp))
             .background(SurfaceWarm)
-            .then(if (selected) Modifier.border(2.dp, Accent, RoundedCornerShape(14.dp)) else Modifier)
             // 길게 누르기·드래그 선택은 휴지통 목록 전체의 제스처가 맡는다.
             .combinedClickable(onClick = onOpen, onLongClick = null)
-            .padding(9.dp),
+            .padding(CARD_PADDING_DP.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box {
@@ -4749,7 +4744,7 @@ private fun TrashAlbumCard(
                 onClick = onSelect
             )
         }
-        Text(album.name, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+        Text(album.name, color = Ink, style = SectionTitleStyle,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
             "${album.photos.size}장 · ${formatBytes(album.sizeBytes)} · ${trashExpiryLabel(album.earliestExpiry)}",
@@ -4770,9 +4765,8 @@ private fun TrashPhotoCard(
     onOpen: () -> Unit
 ) {
     Column(
-        modifier.clip(RoundedCornerShape(10.dp))
+        modifier.clip(RoundedCornerShape(CARD_CORNER_DP.dp))
             .background(SurfaceWarm)
-            .then(if (selected) Modifier.border(2.dp, Accent, RoundedCornerShape(10.dp)) else Modifier)
             .combinedClickable(
                 onClick = { if (selectionMode) onSelect() else onOpen() },
                 onLongClick = onLongSelect
@@ -4807,7 +4801,7 @@ private fun TrashPreviewImage(
     photo: TrashPhotoEntry?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
-    cornerRadiusDp: Float = 8f
+    cornerRadiusDp: Float = PHOTO_CORNER_DP
 ) {
     // 휴지통 썸네일도 같은 캐시·디코딩 파이프라인을 쓴다.
     var targetPx by remember(photo?.uri) { mutableIntStateOf(0) }
@@ -4822,7 +4816,7 @@ private fun TrashPreviewImage(
 
 @Composable
 private fun TrashBentoCover(photos: List<TrashPhotoEntry>, modifier: Modifier) {
-    // 휴지통 앨범 카드의 콜라주도 같은 간격(1.5dp)·곡률(3dp)로 맞춘다.
+    // 휴지통 앨범 카드의 콜라주도 같은 간격(1dp)·곡률(3dp)로 맞춘다.
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(HOME_GALLERY_GAP_DP.dp)) {
         if (photos.size <= 1) TrashPreviewImage(
             photos.firstOrNull(),
@@ -4872,7 +4866,7 @@ private fun TrashSelectionCheck(
 private fun AlbumCoverImage(
     photo: PhotoEntry?,
     modifier: Modifier = Modifier,
-    cornerRadiusDp: Float = 8f
+    cornerRadiusDp: Float = PHOTO_CORNER_DP
 ) {
     // 칸의 실제 픽셀 크기를 재서 그 크기에 맞는 썸네일만 읽는다(원본 해상도 디코딩 방지).
     var targetPx by remember(photo?.uri) { mutableIntStateOf(0) }
@@ -4921,8 +4915,8 @@ private fun AlbumPreviewRow(albums: List<PhotoAlbum>, modifier: Modifier = Modif
 
 /**
  * 홈 화면 맨 아래 메뉴 버튼([휴지통]·[백업]).
- * 편집한 사진·용량 조절 카드와 같은 SurfaceWarm 바탕·18dp 모서리에 LineWarm 테두리만 더해
- * 카드 안에서 눌러야 하는 버튼임을 표시한다. 아이콘은 올리브 Accent, 글자는 Ink.
+ * 편집한 사진·용량 조절 카드와 같은 SurfaceWarm 바탕·카드 모서리(5dp)를 쓰고 테두리는 두지 않는다.
+ * 아이콘은 올리브 Accent, 글자는 Ink.
  */
 @Composable
 private fun HomeMenuButton(
@@ -4932,10 +4926,9 @@ private fun HomeMenuButton(
     onClick: () -> Unit
 ) {
     Surface(
-        modifier = modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick),
-        shape = RoundedCornerShape(18.dp),
-        color = SurfaceWarm,
-        border = BorderStroke(1.dp, LineWarm)
+        modifier = modifier.clip(RoundedCornerShape(CARD_CORNER_DP.dp)).clickable(onClick = onClick),
+        shape = RoundedCornerShape(CARD_CORNER_DP.dp),
+        color = SurfaceWarm
     ) {
         Row(
             Modifier.fillMaxSize(),
@@ -4944,7 +4937,7 @@ private fun HomeMenuButton(
         ) {
             LucideIcon(icon, Modifier.size(18.dp), color = Accent)
             Spacer(Modifier.width(8.dp))
-            Text(label, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(label, color = Ink, style = SectionTitleStyle)
         }
     }
 }
@@ -4967,7 +4960,7 @@ private fun BentoPreviewTile(album: PhotoAlbum?, modifier: Modifier = Modifier) 
 
 @Composable
 private fun BentoAlbumCover(photos: List<PhotoEntry>, modifier: Modifier = Modifier) {
-    // 카드 안쪽 사진 콜라주도 홈·갤러리와 같은 간격(1.5dp)·곡률(3dp)을 쓴다.
+    // 카드 안쪽 사진 콜라주도 홈·갤러리와 같은 간격(1dp)·곡률(3dp)을 쓴다.
     // 바깥 카드의 둥근 모서리는 카드(Column)가 그대로 그리므로 여기서는 칸마다 곡률을 준다.
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(HOME_GALLERY_GAP_DP.dp)) {
         when (photos.size) {
@@ -5090,7 +5083,7 @@ private fun editorialDateLabel(photos: List<PhotoEntry>): String {
  * 비대칭 벤토 그리드.
  *
  * [plan]의 밴드(가로 한 줄)를 LazyColumn 항목으로 하나씩 그린다. 밴드 안의 칸은 모두 밴드 높이를
- * 채우고 폭 합이 그리드 폭과 같아서 4열에 빈틈이 생기지 않는다. 칸 사이 간격 1.5dp, 모서리 3dp,
+ * 채우고 폭 합이 그리드 폭과 같아서 4열에 빈틈이 생기지 않는다. 칸 사이 간격 1dp, 모서리 3dp,
  * 테두리·그림자·카드 배경 없이 사진만 ContentScale.Crop으로 채운다.
  */
 @Composable
@@ -5983,7 +5976,7 @@ private fun PhotoEditorScreen(
         ) {
             // 도구 상자: 밝은 오프화이트 바. 도구를 고르면 아이콘이 왼쪽으로 이동하며 상세 옵션을 연다.
             BoxWithConstraints(
-                Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(6.dp))
+                Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(CARD_CORNER_DP.dp))
                     .background(Color.White.copy(alpha = 0.85f))
                     .padding(horizontal = 8.dp, vertical = 5.dp)
             ) {
@@ -6142,7 +6135,7 @@ private fun PhotoEditorScreen(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Surface(
                     Modifier.weight(1f).height(58.dp).clickable(enabled = !saving, onClick = { showDeleteDialog = true }),
-                    color = Color(0xFFFCEAEA), shape = RoundedCornerShape(6.dp)
+                    color = Color(0xFFFCEAEA), shape = RoundedCornerShape(CARD_CORNER_DP.dp)
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                         LucideIcon("trash", Modifier.size(21.dp), color = Color(0xFFC65C5C))
@@ -6152,7 +6145,7 @@ private fun PhotoEditorScreen(
                 }
                 Surface(
                     Modifier.weight(1f).height(58.dp).clickable(enabled = !saving, onClick = onSkip),
-                    color = LineWarm, shape = RoundedCornerShape(6.dp)
+                    color = LineWarm, shape = RoundedCornerShape(CARD_CORNER_DP.dp)
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                         LucideIcon("chevron-last", Modifier.size(21.dp), color = Muted)
@@ -6162,7 +6155,7 @@ private fun PhotoEditorScreen(
                 }
                 Surface(
                     Modifier.weight(3f).height(58.dp).clickable(enabled = !saving, onClick = { saveCurrentPhoto() }),
-                    color = Color(0xFFB8DC78), shape = RoundedCornerShape(6.dp)
+                    color = Color(0xFFB8DC78), shape = RoundedCornerShape(CARD_CORNER_DP.dp)
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                         if (saving) CircularProgressIndicator(Modifier.size(21.dp), color = Color(0xFF30451D), strokeWidth = 2.dp)
@@ -6259,6 +6252,7 @@ private fun PhotoEditorScreen(
 
     if (showDeleteDialog) {
         AlertDialog(
+            shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { if (!saving) showDeleteDialog = false },
             title = { Text(if (reedit) "이 편집본을 삭제할까요?" else "사진을 삭제할까요?") },
             text = {
@@ -6620,6 +6614,7 @@ private fun GalleryCalendarDialog(
     }
 
     AlertDialog(
+        shape = RoundedCornerShape(CARD_CORNER_DP.dp),
         onDismissRequest = onDismiss,
         title = {
             when (page) {
@@ -6685,7 +6680,7 @@ private fun GalleryCalendarDialog(
                                 for (column in 0 until 3) {
                                     val month = YearMonth.of(visibleMonth.year, row * 3 + column + 1)
                                     val checked = month in selectedMonths
-                                    Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                    Box(Modifier.weight(1f).clip(RoundedCornerShape(CARD_CORNER_DP.dp))
                                         .background(if (checked) Accent.copy(alpha = 0.16f) else CanvasColor)
                                         .clickable { selectedMonths = if (checked) selectedMonths - month else selectedMonths + month }
                                         .padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
@@ -6703,7 +6698,7 @@ private fun GalleryCalendarDialog(
                                 for (column in 0..1) {
                                     val year = currentYear - (row * 2 + column)
                                     val checked = year in selectedYears
-                                    Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                    Box(Modifier.weight(1f).clip(RoundedCornerShape(CARD_CORNER_DP.dp))
                                         .background(if (checked) Accent.copy(alpha = 0.16f) else CanvasColor)
                                         .clickable { selectedYears = if (checked) selectedYears - year else selectedYears + year }
                                         .padding(vertical = 14.dp), contentAlignment = Alignment.Center) {

@@ -3657,3 +3657,91 @@ AlbumPhotoViewer에서 사진 정보(앨범명 / 해상도·용량)가 Horizonta
    (안 되면 다운로드 목록이 열리거나 안내 토스트가 뜨는지)
 7) 백업 이력에서 ZIP이 남은 항목은 올리브 archive, 사라진 항목은 회색 archive-x로 보이고
    "파일 없음" 글자가 없는지. 열기·공유 버튼은 ZIP이 있을 때만 보이는지
+
+============================================================
+[2026-12-06 앱 전체 미니멀 디자인 통일 — 나눔바른고딕 · 카드 5dp/무테/2dp/12dp · 사진 3dp/1dp · 제목 13sp SemiBold]
+============================================================
+
+1) 무엇을 고쳤나
+
+- 글꼴: 앱 전체 기본 글꼴을 나눔바른고딕으로 바꿨다. MaterialTheme typography의 15개 스타일
+  (display·headline·title·body·label) 모두에 NanumBarunGothic을 넣어, 화면 코드가 fontFamily를
+  적지 않은 글자도 전부 나눔바른고딕으로 그려진다. 폰트 파일은 네이버 공식 TTF 원본
+  (Regular / Bold, SIL Open Font License)을 res/font에 넣었다.
+- 제목: 카드·섹션·목록 항목 제목을 나눔바른고딕 13sp SemiBold(600)로 통일했다.
+  홈 섹션(갤러리 사진 보기·편집한 사진·용량 조절), 홈 맨 아래 [휴지통]·[백업],
+  편집한 사진·용량 조절 앨범 목록 카드 제목, 휴지통 앨범 카드 제목, 복원 결과 위치 제목,
+  설정·표시할 폴더 항목, 백업 만들기 앨범 행·백업 이력 행 제목이 모두 이 스타일을 쓴다.
+  상단 큰 페이지 헤더(23sp 목록 제목, 갤러리·앨범 상세 30sp 에디토리얼 제목)는 화면 계층상
+  크기를 그대로 두고 글꼴만 나눔바른고딕이 적용된다.
+- 카드·컨테이너: 모서리 곡률 5dp, 테두리 없음(무테), 카드 사이 간격 2dp, 카드 안쪽 여백 12dp.
+  홈 카드, 앨범 목록 카드, 휴지통 앨범·사진 카드, 휴지통·복원 요약 줄, 필터 탭, 하단 선택 바,
+  홈 메뉴 버튼, 편집 화면 도구 상자와 [삭제]·[건너뛰기]·[저장] 버튼, 모든 AlertDialog,
+  드롭다운 메뉴, 스낵바, 달력의 월·연도 선택 칸에 적용했다.
+  Material 기본 도형도 Theme의 Shapes를 5dp로 바꿔 버튼·텍스트필드·팝업이 같은 곡률을 쓴다.
+- 사진: 앱 전체 사진 썸네일 모서리 곡률 3dp, 사진 사이 간격 1dp. 홈 4×4 그리드, 홈 앨범 미리보기
+  콜라주, 앨범 목록 벤토 콜라주, 갤러리·앨범 상세 벤토 그리드, 휴지통 앨범 콜라주, 복원된 항목
+  사진 타일이 같은 값을 쓴다.
+- 테두리로 표시하던 선택 상태는 무테 스펙에 맞춰 배경으로 옮겼다. 앨범 목록 카드는 선택되면
+  AccentSoft 바탕(기존에도 함께 쓰던 표시)만 남고, 휴지통 카드는 사진 위 선택 체크 배지가
+  선택을 알린다. 압축 전후 용량 칩의 LineWarm 테두리도 없앴다(배경색으로 구분).
+- 유지한 것: 색상 팔레트(AppColors.kt), 알약(50%) 칩 모양, 상단 큰 페이지 헤더 크기,
+  삭제처럼 되돌리기 어려운 동작의 붉은 계열 색, 사진 위 선택 체크의 흰 테두리 링.
+
+2) 방법
+
+- DesignSpec.kt(새 파일): 앱 전체가 함께 쓰는 수치 상수를 한곳에 모았다.
+  CARD_CORNER_DP=5, CARD_GAP_DP=2, CARD_PADDING_DP=12, PHOTO_CORNER_DP=3, PHOTO_GAP_DP=1,
+  TITLE_SP=13, NanumBarunGothic(FontFamily), SectionTitleStyle(13sp SemiBold + 나눔바른고딕).
+- ui/theme/Type.kt: Material3 기본 Typography()를 복사해 15개 스타일의 fontFamily만 나눔바른고딕으로
+  바꿨다. MaterialTheme이 bodyLarge를 LocalTextStyle로 내려 주므로 별도 지정 없는 글자도 모두 적용된다.
+- ui/theme/Theme.kt: Shapes(extraSmall~extraLarge)를 모두 5dp로 두어 Material 컴포넌트도 같은 곡률.
+- HomeGallery.kt: HOME_CARD_PADDING_DP=CARD_PADDING_DP(12), HOME_GALLERY_GAP_DP=PHOTO_GAP_DP(1),
+  HOME_GALLERY_CORNER_RADIUS_DP=PHOTO_CORNER_DP(3), HOME_CARD_SPACING_DP=CARD_GAP_DP(2),
+  HOME_CARD_TITLE_DP=18(13sp 한 줄 높이 + 여유). homeLayoutDp 계산은 상수를 그대로 쓰므로 함께 맞는다.
+- BentoLayout.kt: BENTO_GAP_DP=PHOTO_GAP_DP(1), BENTO_CORNER_RADIUS_DP=PHOTO_CORNER_DP(3).
+- MainActivity.kt·BackupScreen.kt: 화면별로 흩어져 있던 18·16·14·12·10dp 모서리와 8·10dp 카드 간격,
+  9·10dp 안쪽 여백, border(1~2dp)를 위 상수로 바꿨다. 카드 제목의 14~19sp Bold/SemiBold를
+  SectionTitleStyle로 바꿨다. AlertDialog 14곳에는 shape=RoundedCornerShape(5dp)를 넣었다.
+
+3) 수정 파일
+
+- app/src/main/java/com/photoeditor/app/DesignSpec.kt — 새 파일(수치 상수·글꼴·제목 스타일).
+- app/src/main/res/font/nanum_barun_gothic.ttf, nanum_barun_gothic_bold.ttf — 나눔바른고딕 원본 TTF.
+- app/src/main/java/com/photoeditor/app/ui/theme/Type.kt — 앱 전체 글꼴.
+- app/src/main/java/com/photoeditor/app/ui/theme/Theme.kt — Material Shapes 5dp.
+- app/src/main/java/com/photoeditor/app/HomeGallery.kt — 홈 배분 상수·사진 간격/곡률.
+- app/src/main/java/com/photoeditor/app/BentoLayout.kt — 벤토 사진 간격/곡률.
+- app/src/main/java/com/photoeditor/app/MainActivity.kt — 홈·갤러리·앨범 목록·앨범 상세·휴지통·복원·
+  선택 바·편집 화면·달력·다이얼로그의 모서리·간격·여백·테두리·제목.
+- app/src/main/java/com/photoeditor/app/BackupScreen.kt — 다이얼로그 모서리, 목록 행 여백, 행 제목.
+- app/src/test/java/com/photoeditor/app/DesignSpecTest.kt — 새 파일(수치·글꼴 5개 검사).
+- app/src/test/java/com/photoeditor/app/HomeGalleryTest.kt — 바뀐 간격에 맞춰 아주 좁은 공간 검사 수정.
+- app/src/test/java/com/photoeditor/app/BentoLayoutTest.kt — 벤토 간격 기대값 1.5dp → 1dp.
+- README.TXT — 이 기록.
+
+4) 검증 (2026-12-06, 이 작업 환경)
+
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest --max-workers=1
+  -Pandroid.builder.sdkDownload=false` → BUILD SUCCESSFUL. 전체 351개 중 실패 0.
+  (DesignSpecTest 5, HomeGalleryTest 12, BentoLayoutTest 23, GalleryBentoLayoutTest 11)
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug --max-workers=1
+  -Pandroid.builder.sdkDownload=false` → BUILD SUCCESSFUL.
+  APK: app/build/outputs/apk/debug/app-debug.apk
+- 폰트 파일 확인: jsDelivr(typeface-nanum-barun-gothic)에서 받은 TTF의 SHA-256이 배포처
+  (KoreaFonts)가 공개한 원본 해시와 일치했다.
+  Regular 9b8727…756c, Bold 39bba4…8bf2. name 표의 패밀리 이름은 NanumBarunGothic,
+  글리프 24,617자(한글 음절·라틴 포함).
+
+5) 실기기(갤럭시) 확인 항목
+
+1) 앱 어느 화면이든 글자가 나눔바른고딕으로 보이는지(숫자·영문·한글 모두), 글자 잘림이 없는지
+2) 홈 카드 3개와 [휴지통]·[백업]이 5dp 모서리·무테·2dp 간격·12dp 여백으로 보이고,
+   갤러리 4×4 썸네일이 3dp 모서리·1dp 간격으로 붙어 보이는지
+3) 홈 카드 제목(13sp SemiBold)이 카드 위쪽에 붙고 4×4 그리드가 카드 바닥에 맞는지
+4) 편집한 사진·용량 조절 앨범 목록 카드가 무테·5dp 모서리로 보이고, 관리 모드에서 선택한 카드가
+   연한 올리브 바탕으로 구분되는지(테두리 없이도 선택이 보이는지)
+5) 휴지통 앨범·사진 카드가 2dp 간격으로 붙고, 선택은 사진 위 체크 배지로 보이는지
+6) 갤러리·앨범 상세 벤토 그리드 사진이 1dp 간격으로 촘촘히 붙고, 날짜 라벨 줄 간격이 어색하지 않은지
+7) 다이얼로그(앨범명 설정·병합·용량 조절·삭제 확인·달력)가 5dp 모서리로 보이고 내용이 잘리지 않는지
+8) 편집 화면 도구 상자·[삭제]/[건너뛰기]/[저장] 버튼의 5dp 모서리와 글자 크기가 어색하지 않은지

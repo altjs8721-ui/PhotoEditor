@@ -49,7 +49,10 @@ class BentoLayoutTest {
 
     @Test
     fun gapsAndCornersFollowTheEditorialSpec() {
-        assertEquals(1.5f, BENTO_GAP_DP, 0f)
+        // 앱 전체 사진 그리드 스펙: 간격 1dp, 모서리 3dp.
+        assertEquals(PHOTO_GAP_DP, BENTO_GAP_DP, 0f)
+        assertEquals(1f, BENTO_GAP_DP, 0f)
+        assertEquals(PHOTO_CORNER_DP, BENTO_CORNER_RADIUS_DP, 0f)
         assertEquals(3f, BENTO_CORNER_RADIUS_DP, 0f)
         assertEquals(4, BENTO_COLUMNS)
     }

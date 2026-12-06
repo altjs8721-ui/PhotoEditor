@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -176,6 +177,7 @@ internal fun BackupScreen(
 
     replacement?.let { request ->
         AlertDialog(
+            shape = RoundedCornerShape(CARD_CORNER_DP.dp),
             onDismissRequest = { request.answer.complete(false) },
             title = { Text("기존 ZIP을 교체할까요?") },
             text = { Text("${request.name}이 이미 있습니다. 새 ZIP이 완성되면 교체합니다.") },
@@ -217,14 +219,14 @@ internal fun BackupScreen(
                         Modifier.fillMaxWidth().toggleable(
                             value = checked, enabled = !working, role = Role.Checkbox
                         ) { selected = if (it) selected + album.path else selected - album.path }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(horizontal = CARD_PADDING_DP.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Checkbox(checked = checked, onCheckedChange = null, enabled = !working)
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            // 앨범 제목은 크기는 그대로 두고 색·굵기로만 구분한다.
-                            Text(album.name, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            // 앨범 제목은 카드·목록 제목 스펙(나눔바른고딕 13sp SemiBold)을 쓴다.
+                            Text(album.name, color = Ink, style = SectionTitleStyle)
                             val bytes = plan?.let { " · ${formatBytes(it.totalBytes)}" }.orEmpty()
                             // .zip · N장 부제는 작고 연하게 줄이고, 줄 말 앞에 작은 folder-archive 아이콘을 붙인다.
                             Row(
@@ -296,7 +298,7 @@ private fun BackupHistoryList(
                 val entry = item.entry
                 val hasFile = item.uri != null
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = CARD_PADDING_DP.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -311,7 +313,7 @@ private fun BackupHistoryList(
                         )
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(entry.zipFileName, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(entry.zipFileName, color = Ink, style = SectionTitleStyle)
                         Text(
                             "${formatDate(entry.backedUpAt)} · ${entry.photoCount}장 · ${formatBytes(entry.totalSizeBytes)}",
                             color = Muted, fontSize = 12.sp

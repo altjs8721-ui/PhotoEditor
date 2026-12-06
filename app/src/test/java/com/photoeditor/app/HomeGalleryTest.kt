@@ -39,7 +39,7 @@ class HomeGalleryTest {
 
     @Test
     fun widthFillsTheCardWhenThereIsEnoughHeight() {
-        // 갤럭시 세로 화면(360dp) 기준 카드 안쪽 폭 292dp, 높이는 넉넉한 경우.
+        // 갤럭시 세로 화면(360dp) 기준 카드 안쪽 폭 336dp(카드 여백 12dp×2), 높이는 넉넉한 경우.
         val cell = homeGalleryCellDp(availableWidthDp = 292f, availableHeightDp = 400f)
         assertEquals((292f - HOME_GALLERY_GAP_DP * 3) / 4, cell, 0.001f)
         assertEquals(292f, gridWidth(cell, HOME_GALLERY_COLUMNS), 0.001f)
@@ -89,7 +89,8 @@ class HomeGalleryTest {
     @Test
     fun tinyOrEmptySpaceGivesZeroInsteadOfNegativeSize() {
         assertEquals(0f, homeGalleryCellDp(availableWidthDp = 0f, availableHeightDp = 0f), 0.001f)
-        assertEquals(0f, homeGalleryCellDp(availableWidthDp = 4f, availableHeightDp = 4f), 0.001f)
+        // 사진 간격(1dp × 3)보다 좁은 공간에서는 음수가 아니라 0을 준다.
+        assertEquals(0f, homeGalleryCellDp(availableWidthDp = 2f, availableHeightDp = 2f), 0.001f)
         assertEquals(0f, homeGalleryCellDp(availableWidthDp = 292f, availableHeightDp = 300f, columns = 0), 0.001f)
     }
 
@@ -100,7 +101,7 @@ class HomeGalleryTest {
     @Test
     fun galleryCardIsExactlyAsTallAsItsGrid() {
         // 갤럭시 세로 화면(폭 360dp, 홈 영역 높이 690dp) 기준.
-        // 카드 높이 = 카드 안쪽 여백 + 제목 줄 + 4줄 그리드. 그리드 아래 자투리 여백이 없어야 한다.
+        // 카드 높이 = 카드 안쪽 여백(12dp×2) + 제목 줄(13sp) + 4줄 그리드. 그리드 아래 자투리 여백이 없어야 한다.
         val layout = homeLayoutDp(availableWidthDp = 360f, availableHeightDp = 690f, rows = 4)
         val innerWidth = 360f - HOME_CARD_PADDING_DP * 2
         val expectedCell = (innerWidth - HOME_GALLERY_GAP_DP * 3) / 4

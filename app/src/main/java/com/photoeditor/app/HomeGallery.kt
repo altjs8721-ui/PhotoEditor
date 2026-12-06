@@ -20,11 +20,11 @@ internal const val HOME_GALLERY_ROWS = 4
 /** 홈 카드에 보여줄 최대 사진 수(4열 × 4줄). */
 internal const val HOME_GALLERY_ITEM_COUNT = HOME_GALLERY_COLUMNS * HOME_GALLERY_ROWS
 
-/** 썸네일 사이 간격(dp). 벤토 그리드와 같은 1.5dp로 맞춘다. */
-internal const val HOME_GALLERY_GAP_DP = 1.5f
+/** 썸네일 사이 간격(dp). 앱 전체 사진 간격([PHOTO_GAP_DP] 1dp)과 같게 쓴다. */
+internal const val HOME_GALLERY_GAP_DP = PHOTO_GAP_DP
 
 /** 홈 카드 안쪽 사진 썸네일 모서리 곡률(dp). 앨범 미리보기 콜라주도 같은 값을 쓴다. */
-internal const val HOME_GALLERY_CORNER_RADIUS_DP = 3f
+internal const val HOME_GALLERY_CORNER_RADIUS_DP = PHOTO_CORNER_DP
 
 /**
  * 홈 갤러리 카드에서 사진 한 칸의 정사각형 크기(dp).
@@ -68,17 +68,17 @@ internal fun <T> homeGalleryRows(
 
 // --- 홈 화면 전체 세로 배분 ---
 
-/** 홈 카드 안쪽 여백(dp) — 좌우·위아래 모두 같은 값을 쓴다. */
-internal const val HOME_CARD_PADDING_DP = 18f
+/** 홈 카드 안쪽 여백(dp) — 앱 전체 카드 여백([CARD_PADDING_DP] 12dp)과 같다. */
+internal const val HOME_CARD_PADDING_DP = CARD_PADDING_DP
 
-/** 홈 카드 제목 줄 높이(dp) — 19sp Bold 한 줄. */
-internal const val HOME_CARD_TITLE_DP = 26f
+/** 홈 카드 제목 줄 높이(dp) — 나눔바른고딕 13sp SemiBold 한 줄(줄 높이 여유 포함). */
+internal const val HOME_CARD_TITLE_DP = 18f
 
 /** 홈 카드 제목과 내용 사이 기준 간격(dp). 갤러리 카드 높이 계산에 쓴다. */
 internal const val HOME_CARD_TITLE_GAP_DP = 10f
 
-/** 홈 카드 사이(갤러리·편집한 사진 줄·맨 아래 메뉴) 간격(dp). */
-internal const val HOME_CARD_SPACING_DP = 10f
+/** 홈 카드 사이(갤러리·편집한 사진 줄·맨 아래 메뉴) 간격(dp). 앱 전체 카드 간격([CARD_GAP_DP])과 같다. */
+internal const val HOME_CARD_SPACING_DP = CARD_GAP_DP
 
 /**
  * 편집한 사진·용량 조절 카드의 최대 높이(dp).

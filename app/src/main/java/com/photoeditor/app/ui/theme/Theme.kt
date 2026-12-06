@@ -1,10 +1,14 @@
 package com.photoeditor.app.ui.theme
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import com.photoeditor.app.CARD_CORNER_DP
 
 // 에디토리얼 팔레트(앱 화면과 같은 값). 따뜻한 오프화이트 배경 + 딥 올리브 포인트.
 private val OliveInk = Color(0xFF262A24)
@@ -50,6 +54,18 @@ private val LightColorScheme = lightColorScheme(
     onError = Color.White
 )
 
+/**
+ * Material 기본 도형을 앱 카드 스펙(모서리 5dp)으로 통일한다.
+ * 버튼·텍스트필드·팝업처럼 Material 컴포넌트가 스스로 그리는 도형도 같은 곡률을 쓴다.
+ */
+private val MinimalShapes = Shapes(
+    extraSmall = RoundedCornerShape(CARD_CORNER_DP.dp),
+    small = RoundedCornerShape(CARD_CORNER_DP.dp),
+    medium = RoundedCornerShape(CARD_CORNER_DP.dp),
+    large = RoundedCornerShape(CARD_CORNER_DP.dp),
+    extraLarge = RoundedCornerShape(CARD_CORNER_DP.dp)
+)
+
 @Composable
 fun PhotoEditorTheme(
     darkTheme: Boolean = false,
@@ -58,6 +74,7 @@ fun PhotoEditorTheme(
     MaterialTheme(
         colorScheme = LightColorScheme,
         typography = Typography,
+        shapes = MinimalShapes,
         content = content
     )
 }

@@ -4012,3 +4012,85 @@ AlbumPhotoViewer에서 사진 정보(앨범명 / 해상도·용량)가 Horizonta
 7) 앨범 목록(편집한 사진·용량 조절), 앨범 상세, 복원된 항목, 백업(만들기·이력), 표시할 폴더
    선택에서도 1)~5)가 똑같이 동작하는지
 8) 백업이 진행 중일 때(하단 진행 바) 핸들을 잡아도 화면이 튀지 않는지
+
+============================================================
+[2026-12-06 병합·이름 변경 뒤 빈 앨범 폴더 삭제]
+============================================================
+
+1) 무엇을 고쳤나
+
+앨범을 병합하거나 이름을 바꾼 뒤, 사진이 모두 빠져나간 원본 앨범 폴더가 기기 파일 앱에 빈 채로
+남던 문제를 고쳤다.
+
+- 원인
+  · 병합·이름 변경은 MediaStore의 `RELATIVE_PATH`만 새 폴더로 바꾼다(사진 파일만 옮긴다).
+  · 원래 폴더(디렉터리)를 지우는 코드가 없어 `Pictures/PhotoEditor/<앨범>/`,
+    `Pictures/PhotoEditor/Upload/<앨범>/`가 빈 폴더로 계속 쌓였다.
+  · 빈 폴더가 남으면 나중에 같은 이름의 앨범을 만들 때 폴더가 겹쳐 꼬일 수 있다.
+- 이제 병합이 끝나면 병합 대상이던 원본 앨범 폴더를, 이름 변경이 끝나면 예전 이름 폴더를 확인해
+  완전히 비어 있으면 지운다.
+- 이 수정 전에 이미 남아 있던 빈 폴더도 병합·이름 변경을 한 번 하면 함께 정리된다
+  (앱 앨범 루트 바로 아래의 직계 폴더만, 완전히 빈 폴더만).
+
+2) 방법
+
+- 안전 규칙(모두 만족할 때만 삭제) — `data/EmptyAlbumCleanup.kt`
+  · 경로가 `Pictures/PhotoEditor/` 또는 `Pictures/PhotoEditor/Upload/` 안의 개별 앨범 폴더여야
+    한다. 루트 폴더 자체(`Pictures/PhotoEditor/`, `Pictures/PhotoEditor/Upload/`)는 비어 있어도
+    절대 지우지 않는다.
+  · `..`가 섞인 경로와 앱 폴더 밖 경로(`DCIM/Camera/` 등)는 정리 대상에서 아예 제외한다.
+  · `Environment.getExternalStorageDirectory()` 기준 실제 `File`이 존재하고 디렉터리이며
+    `listFiles()`가 읽혀야 한다. 목록을 읽지 못하면(권한 부족 등) 비었다고 보지 않는다.
+  · 목록이 **완전히 비어 있을 때만**(`files.isEmpty()`) `File.delete()`를 부른다.
+    `.pending-…`, `.trashed-…`, `.nomedia` 같은 숨김 파일, 일반 파일, 하위 폴더가 하나라도 있으면
+    그대로 둔다.
+  · 위 조건을 통과해도 비어 있지 않은 디렉터리는 운영체제가 삭제를 거부(`ENOTEMPTY`)하므로
+    사진이 함께 지워질 위험은 없다.
+- 호출 지점
+  · 병합(`mergeAlbums`): 사진 이동이 끝난 뒤 `targetPaths - targetPath`(살아남은 목표 앨범 제외)의
+    원본 폴더를 확인해 빈 폴더만 지운다.
+  · 이름 변경(`renameAlbum`): `RELATIVE_PATH`가 새 폴더로 바뀐 뒤 예전 `album.relativePath` 폴더를
+    확인해 빈 폴더면 지운다. 같은 이름으로 바꿨거나 일부 사진이 남아 있으면 비어 있지 않으므로
+    그대로 둔다.
+  · 두 곳 모두 이어서 직계 빈 폴더 정리(`sweepEmptyAlbumFolders`)를 한 번 돌려, 예전에 남은 빈
+    폴더까지 치운다. 지금 사진이 들어 있는 앨범 경로는 비어 있어도 건드리지 않고, 루트·`Upload`
+    폴더 자체와 루트에 놓인 파일은 대상이 아니다(직계 폴더만 본다).
+- MediaStore 쪽
+  · 앨범 목록은 사진 행에서 만들기 때문에 빈 디렉터리 엔트리가 화면에 앨범으로 보이지 않는다.
+    실제 폴더만 지우면 충분해 별도의 `MediaScannerConnection` 호출은 넣지 않았다.
+
+3) 수정 파일
+
+- app/src/main/java/com/photoeditor/app/data/EmptyAlbumCleanup.kt — 새 파일. 경로 판정과 삭제
+  함수 6개: `normalizeAlbumFolderPath`, `albumFolderToClean`, `deleteEmptyDirectory`,
+  `deleteEmptyAlbumFolder`, `deleteEmptyAlbumFolders`, `sweepEmptyAlbumFolders`.
+- app/src/main/java/com/photoeditor/app/MainActivity.kt — `mergeAlbums`·`renameAlbum`에서 사진 이동이
+  끝난 뒤 빈 폴더 정리를 IO 디스패처에서 호출, 관련 import 2개.
+- app/src/test/java/com/photoeditor/app/EmptyAlbumCleanupTest.kt — 새 파일. 21개 검사
+  (임시 폴더를 저장소 루트로 삼아 실제 생성·삭제): 빈 편집 앨범·빈 Upload 앨범 삭제, 숨김
+  `.trashed-`/`.pending-` 파일·일반 파일·하위 폴더가 있으면 유지, 루트·Upload 루트는 비어 있어도
+  유지, 앱 폴더 밖 경로 제외, `..` 경로 거부, 없는 폴더·일반 파일에 대한 false, 여러 폴더 일괄
+  처리와 반환 순서, 직계 빈 폴더 정리에서 `keepPaths`·루트 파일 보호.
+- README.TXT — 이 기록.
+
+4) 검증 (2026-12-06, 이 작업 환경)
+
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest --max-workers=1
+  -Pandroid.builder.sdkDownload=false` → BUILD SUCCESSFUL. 전체 397개 중 실패 0.
+  (EmptyAlbumCleanupTest 21개 추가, 이전 376개)
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug --max-workers=1
+  -Pandroid.builder.sdkDownload=false` → BUILD SUCCESSFUL.
+  APK: app/build/outputs/apk/debug/app-debug.apk
+
+5) 실기기(갤럭시) 확인 항목
+
+1) 편집 앨범 2개를 병합한 뒤 기기 파일 앱의 `Pictures/PhotoEditor/`에서 원본 앨범 폴더가 사라지고
+   합쳐진 앨범 폴더만 남는지
+2) 앨범 이름을 바꾼 뒤 예전 이름 폴더가 남아 있지 않은지
+3) 용량 조절 앨범을 병합한 뒤 `Pictures/PhotoEditor/Upload/` 안의 원본 폴더가 사라지고 `Upload`
+   폴더 자체는 그대로 남아 있는지
+4) 다른 앱이 만든 사진이라 일부만 옮겨진 앨범은 폴더가 지워지지 않고 남아 있는지
+5) 휴지통에 보낸 사진(`.trashed-`)이 들어 있는 앨범 폴더는 지워지지 않는지
+6) 병합·이름 변경 뒤 앨범 목록과 사진이 그대로 보이고, 앱을 다시 열어도 새 앨범이 유지되는지
+7) 앱을 쓰기 전부터 남아 있던 빈 폴더가 병합이나 이름 변경을 한 번 한 뒤 함께 정리되는지
+8) 사진이 들어 있는 앨범 폴더는 어떤 경우에도 지워지지 않는지

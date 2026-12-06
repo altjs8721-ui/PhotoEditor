@@ -24,6 +24,7 @@ import com.photoeditor.app.data.EditedPhotoEntity
 import com.photoeditor.app.data.ORIGINAL_CLEANUP_EMPTY_MESSAGE
 import com.photoeditor.app.data.PhotoStatus
 import com.photoeditor.app.data.ReeditLoadPlan
+import com.photoeditor.app.data.deleteEmptyAlbumFolders
 import com.photoeditor.app.data.editFileExtension
 import com.photoeditor.app.data.originalCleanupAlbumLabel
 import com.photoeditor.app.data.originalCleanupSuccessMessage
@@ -31,6 +32,7 @@ import com.photoeditor.app.data.planCleanupCandidates
 import com.photoeditor.app.data.planReeditLoad
 import com.photoeditor.app.data.reeditOutputMime
 import com.photoeditor.app.data.resolveCleanupPlan
+import com.photoeditor.app.data.sweepEmptyAlbumFolders
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ManagedActivityResultLauncher
@@ -1392,6 +1394,14 @@ private fun PhotoEditorApp() {
                 }
             }
             if (result.isSuccess) {
+                // 이름이 바뀌며 사진이 빠져나간 예전 폴더가 완전히 비었으면 지운다.
+                // (같은 이름으로 바꿨거나 일부 사진이 남아 있으면 비어 있지 않으므로 그대로 둔다.)
+                val albumKeepPaths = photos.map { it.relativePath } - album.relativePath
+                withContext(Dispatchers.IO) {
+                    val storageRoot = Environment.getExternalStorageDirectory()
+                    deleteEmptyAlbumFolders(storageRoot, listOf(album.relativePath))
+                    sweepEmptyAlbumFolders(storageRoot, albumKeepPaths)
+                }
                 albumManagementMode = false
                 selectedAlbumPaths.clear()
                 refreshPhotos()
@@ -1547,6 +1557,14 @@ private fun PhotoEditorApp() {
                     newRelativePath = targetPath,
                     newAlbumName = targetName
                 )
+            }
+            // 사진이 모두 빠져나간 원본 앨범 폴더를 지운다. 완전히 빈 폴더만 지우고(숨김·휴지통 파일이
+            // 하나라도 남아 있으면 그대로 둔다), 예전 병합으로 남아 있던 직계 빈 폴더도 이때 함께 정리한다.
+            val albumKeepPaths = photos.map { it.relativePath }
+            withContext(Dispatchers.IO) {
+                val storageRoot = Environment.getExternalStorageDirectory()
+                deleteEmptyAlbumFolders(storageRoot, targetPaths - targetPath)
+                sweepEmptyAlbumFolders(storageRoot, albumKeepPaths)
             }
             // 병합으로 사라진 폴더는 휴지통 분류용 삭제 기록에서도 정리한다.
             persistDeletedAlbumPaths(deletedAlbumPaths - targetPaths.toSet() - setOf(targetPath))

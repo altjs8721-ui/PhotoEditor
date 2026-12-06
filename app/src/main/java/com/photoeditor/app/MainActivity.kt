@@ -663,12 +663,65 @@ internal fun albumFolderNameOf(relativePath: String): String =
 internal fun sanitizeAlbumFolderName(name: String): String =
     name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "").trim()
 
+// 앨범 이름 안의 날짜 구간 표기("20261120-1124" / "2026-11-20").
+private val ALBUM_DATE_RANGE_IN_NAME = Regex("[0-9]{4,8}-[0-9]{4,8}")
+
+/**
+ * 앨범명 필드에서 [token]을 지울 구간을 찾는다(없으면 null).
+ * 날짜 구간("20261120-1124")의 한쪽 날짜만 눌렀을 때는 지우고 남은 반쪽이 날짜로 읽히지 않으므로
+ * ("-1124") 구간 전체를 지운다.
+ */
+internal fun albumNameTokenRemovalRange(text: String, token: String): IntRange? {
+    val index = text.indexOf(token)
+    if (index < 0) return null
+    val tokenEnd = index + token.length
+    val range = ALBUM_DATE_RANGE_IN_NAME.findAll(text).firstOrNull { match ->
+        match.range.first < tokenEnd && index <= match.range.last
+    }
+    return if (range != null && (range.range.first < index || tokenEnd <= range.range.last)) {
+        range.range
+    } else {
+        index until tokenEnd
+    }
+}
+
+// 앨범 이름(폴더명)에 쓰는 날짜 표기. 화면용 표기(yyyy.MM.dd 부제 등)와는 별개로,
+// 폴더명은 "20261121" / "20261121-1122" / "20261231-20270102"처럼 하이픈을 뺀 숫자로 쓴다.
+private val ALBUM_NAME_DAY_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd", Locale.US)
+private val ALBUM_NAME_MONTH_DAY_FORMATTER = DateTimeFormatter.ofPattern("MMdd", Locale.US)
+
+/**
+ * 앨범 이름에 넣는 하루짜리 날짜 표기. 예) 2026-11-24 → "20261124"
+ */
+internal fun albumDateName(date: LocalDate): String = ALBUM_NAME_DAY_FORMATTER.format(date)
+
+/**
+ * 앨범 이름에 넣는 날짜 범위 표기.
+ * - 하루: "20261124"
+ * - 시작·끝의 해가 같음: "20261121-1122" (끝 날짜는 월·일만)
+ * - 해가 다름: "20261231-20270102" (끝 날짜도 연도까지)
+ */
+internal fun albumDateRangeName(dates: List<LocalDate>): String {
+    val sorted = dates.distinct().sorted()
+    if (sorted.isEmpty()) return ""
+    val first = sorted.first()
+    val last = sorted.last()
+    if (first == last) return albumDateName(first)
+    return if (first.year == last.year) {
+        "${albumDateName(first)}-${ALBUM_NAME_MONTH_DAY_FORMATTER.format(last)}"
+    } else {
+        "${albumDateName(first)}-${albumDateName(last)}"
+    }
+}
+
 /**
  * 고유 날짜를 오름차순으로 요약한다.
- * 연속된 날짜(하루 간격)는 "시작 ~ 끝"으로 묶고, 떨어진 구간은 ", "로 잇는다.
- * 예) [12-01, 12-02, 12-03] → "2026-12-01 ~ 2026-12-03"
- *     [11-10, 12-03]         → "2026-11-10, 2026-12-03"
- *     [11-10, 12-01, 12-02]  → "2026-11-10, 2026-12-01 ~ 2026-12-02"
+ * 연속된 날짜(하루 간격)는 한 구간으로 묶고, 떨어진 구간은 ", "로 잇는다.
+ * 구간 표기는 [albumDateRangeName]과 같은 규칙(같은 해는 끝을 월·일로, 해가 다르면 연도까지)을 쓴다.
+ * 예) [12-01, 12-02, 12-03] → "20261201-1203"
+ *     [11-10, 12-03]         → "20261110, 20261203"
+ *     [11-10, 12-01, 12-02]  → "20261110, 20261201-1202"
+ *     [2026-12-31, 2027-01-01] → "20261231-20270102"
  */
 internal fun summarizeAlbumDates(dates: List<LocalDate>): String {
     val sorted = dates.distinct().sorted()
@@ -681,11 +734,11 @@ internal fun summarizeAlbumDates(dates: List<LocalDate>): String {
             previous = day
             continue
         }
-        parts += if (rangeStart == previous) rangeStart.toString() else "$rangeStart ~ $previous"
+        parts += albumDateRangeName(listOf(rangeStart, previous))
         rangeStart = day
         previous = day
     }
-    parts += if (rangeStart == previous) rangeStart.toString() else "$rangeStart ~ $previous"
+    parts += albumDateRangeName(listOf(rangeStart, previous))
     return parts.joinToString(", ")
 }
 
@@ -795,8 +848,73 @@ private fun captureDateMillis(
 }
 
 /**
+ * 역지오코딩 결과에서 앨범 추천 칩에 쓰는 값만 골라 담는다(단위 테스트용).
+ */
+internal data class AlbumPlace(
+    val countryCode: String?,
+    val countryName: String?,
+    val adminArea: String?,
+    val subAdminArea: String?,
+    val locality: String?
+)
+
+/** 앨범 추천 위치 칩 하나. isCountry가 true면 해외 사진의 국가명 칩이다. */
+internal data class AlbumLocationLabel(val name: String, val isCountry: Boolean = false)
+
+/** 국가 코드가 KR이거나 없을 때 국내 사진으로 본다(기존 동작 유지). */
+internal fun isDomesticAlbumPlace(place: AlbumPlace): Boolean =
+    place.countryCode.isNullOrBlank() || place.countryCode.equals("KR", ignoreCase = true)
+
+/**
+ * 한 좌표에서 앨범 추천 칩에 올릴 지명.
+ * - 국내: 시/구/군 하나(locality → subAdminArea → adminArea → countryName).
+ * - 해외: 국가명과 시/도(adminArea, 비어 있으면 subAdminArea)를 함께 쓴다.
+ *   마을·면·동네 단위(locality)는 넣지 않는다(해외에서 자잘한 동네 칩이 잔뜩 뜨던 원인).
+ */
+internal fun albumLocationLabels(place: AlbumPlace): List<AlbumLocationLabel> {
+    fun clean(value: String?): String? = value?.trim()?.takeIf { it.isNotEmpty() }
+    if (isDomesticAlbumPlace(place)) {
+        val local = clean(place.locality)
+            ?: clean(place.subAdminArea)
+            ?: clean(place.adminArea)
+            ?: clean(place.countryName)
+        return listOfNotNull(local).map { AlbumLocationLabel(it) }
+    }
+    val country = clean(place.countryName)
+    val region = clean(place.adminArea) ?: clean(place.subAdminArea)
+    return buildList {
+        if (country != null) add(AlbumLocationLabel(country, isCountry = true))
+        if (region != null && region != country) add(AlbumLocationLabel(region))
+    }
+}
+
+/**
+ * 좌표 구간별 (추천 칩, 사진 수)를 합쳐 최종 칩 목록을 만든다.
+ * 해외 국가명은 항상 맨 앞에 두고, 그 뒤에 사진이 많은 시/도 순으로 잇는다(같으면 먼저 나온 순).
+ * 예) [(대만, 40), (화롄현, 25), (이란현, 15)] → [대만, 화롄현, 이란현]
+ */
+internal fun aggregateAlbumLocationChips(buckets: List<Pair<List<AlbumLocationLabel>, Int>>): List<String> {
+    val counts = LinkedHashMap<String, Int>()
+    val countryNames = HashSet<String>()
+    for ((labels, count) in buckets) {
+        for (label in labels) {
+            if (label.name.isBlank()) continue
+            counts[label.name] = (counts[label.name] ?: 0) + count
+            if (label.isCountry) countryNames += label.name
+        }
+    }
+    return counts.entries
+        .sortedWith(
+            compareByDescending<Map.Entry<String, Int>> { it.key in countryNames }
+                .thenByDescending { it.value }
+        )
+        .map { it.key }
+}
+
+/**
  * 사진들의 EXIF GPS를 약 1km 버킷으로 묶어 사진 수를 세고, 사진이 많은 상위 버킷만
- * 역지오코딩해 도시 이름을 사진 수 많은 순으로 돌려준다(중복 도시는 합산).
+ * 역지오코딩해 위치 칩 후보를 사진 수 많은 순으로 돌려준다.
+ * 한국어 지명으로 조회하고, 국내는 시/구/군 하나, 해외는 국가명과 시/도 단위로 추린다.
  * Geocoder는 네트워크/시스템 호출이라 버킷 수(limit) 이상 부르지 않는다.
  */
 private fun detectAlbumCities(
@@ -831,25 +949,43 @@ private fun detectAlbumCities(
         )
         .take(limit)
 
-    val geocoder = Geocoder(context, Locale.getDefault())
-    val cityCounts = LinkedHashMap<String, Int>()
-    for ((bucket, count) in topBuckets) {
-        val city = runCatching {
-            @Suppress("DEPRECATION")
-            geocoder.getFromLocation(bucket.first / 100.0, bucket.second / 100.0, 1)
-                ?.firstOrNull()
-                ?.let { place ->
-                    place.locality
-                        ?: place.subAdminArea
-                        ?: place.adminArea
-                        ?: place.countryName
-                }
-        }.getOrNull()
-        if (city.isNullOrBlank()) continue
-        cityCounts[city] = (cityCounts[city] ?: 0) + count
+    // 대만·일본·중국 지명도 한국어로 돌려주므로 한국어를 먼저 쓴다.
+    // 기기 기본 로케일이 한국어가 아니면, 한국어 결과가 비었을 때를 위해 한 번 더 시도한다.
+    val locales = if (Locale.getDefault().language == Locale.KOREA.language) {
+        listOf(Locale.KOREA)
+    } else {
+        listOf(Locale.KOREA, Locale.getDefault())
     }
-    // 삽입 순서가 곧 사진이 많은 버킷 순서이므로, 사진 수 내림차순으로 안정 정렬한다.
-    return cityCounts.entries.sortedByDescending { it.value }.map { it.key }
+    val geocoders = locales.mapNotNull { locale ->
+        runCatching { Geocoder(context, locale) }.getOrNull()
+    }
+    if (geocoders.isEmpty()) return emptyList()
+    val buckets = ArrayList<Pair<List<AlbumLocationLabel>, Int>>()
+    for ((bucket, count) in topBuckets) {
+        val place = geocodeAlbumPlace(geocoders, bucket.first / 100.0, bucket.second / 100.0) ?: continue
+        val labels = albumLocationLabels(place)
+        if (labels.isNotEmpty()) buckets += labels to count
+    }
+    return aggregateAlbumLocationChips(buckets)
+}
+
+/** 한국어 지명으로 역지오코딩하고, 결과가 비면 다음 로케일로 한 번 더 본다. */
+private fun geocodeAlbumPlace(geocoders: List<Geocoder>, latitude: Double, longitude: Double): AlbumPlace? {
+    for (geocoder in geocoders) {
+        val place = runCatching {
+            @Suppress("DEPRECATION")
+            geocoder.getFromLocation(latitude, longitude, 1)?.firstOrNull()
+        }.getOrNull() ?: continue
+        val albumPlace = AlbumPlace(
+            countryCode = place.countryCode,
+            countryName = place.countryName,
+            adminArea = place.adminArea,
+            subAdminArea = place.subAdminArea,
+            locality = place.locality
+        )
+        if (albumLocationLabels(albumPlace).isNotEmpty()) return albumPlace
+    }
+    return null
 }
 
 @Composable
@@ -1053,10 +1189,10 @@ private fun PhotoEditorApp() {
     fun toggleAlbumNameToken(value: TextFieldValue, token: String): TextFieldValue {
         if (token.isBlank()) return value
         val text = value.text
-        val existingIndex = text.indexOf(token)
-        if (existingIndex >= 0) {
-            val before = text.substring(0, existingIndex).trimEnd()
-            val after = text.substring(existingIndex + token.length).trimStart()
+        val removal = albumNameTokenRemovalRange(text, token)
+        if (removal != null) {
+            val before = text.substring(0, removal.first).trimEnd()
+            val after = text.substring(removal.last + 1).trimStart()
             val updated = listOf(before, after).filter { it.isNotBlank() }.joinToString(" ")
             val cursor = if (after.isNotBlank()) before.length + 1 else before.length
             return TextFieldValue(updated, selection = TextRange(cursor.coerceIn(0, updated.length)))
@@ -1072,6 +1208,9 @@ private fun PhotoEditorApp() {
         return TextFieldValue(updated, selection = TextRange(before.length + inserted.length))
     }
 
+    // 새 앨범·이름 변경 팝업의 날짜 추천 문자열을 만든다.
+    // 두 값(폴더명 기본값, 날짜 칩 문구) 모두 앨범 이름에 그대로 들어가는 표기라
+    // "20261121-1122"처럼 같은 문자열을 쓴다(칩을 누르면 필드에 이 문자열이 들어간다).
     suspend fun resolveAlbumDateInfo(entries: List<PhotoEntry>): Pair<String, String> =
         withContext(Dispatchers.IO) {
             // 우선순위: MediaStore DATE_TAKEN → EXIF 촬영일시.
@@ -1079,12 +1218,9 @@ private fun PhotoEditorApp() {
             val dates = captureDateMillis(context.contentResolver, entries).sorted()
 
             if (dates.isEmpty()) return@withContext "새 편집 앨범" to "촬영 날짜 정보 없음"
-            val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-            val first = formatter.format(Date(dates.first()))
-            val last = formatter.format(Date(dates.last()))
-            val name = if (first == last) first else "$first~${SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date(dates.last()))}"
-            val label = if (first == last) first else "$first ~ $last"
-            name to label
+            val localDates = dates.map { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+            val dateName = albumDateRangeName(localDates)
+            dateName to dateName
         }
 
     suspend fun resolveAlbumLocation(entries: List<PhotoEntry>): String =
@@ -1341,7 +1477,7 @@ private fun PhotoEditorApp() {
             // 요약 문자열(개별 날짜 2개 이상)과 개별 날짜 칩을 모두 올리고 중복만 제거한다.
             mergeAlbumDateChips = buildList {
                 if (dates.size >= 2 && summary.isNotBlank()) add(summary)
-                addAll(dates.map { it.toString() })
+                addAll(dates.map { albumDateName(it) })
             }.distinct()
             mergeAlbumDateHint = if (dates.isEmpty()) "촬영 날짜 정보 없음" else ""
             if (mergeAlbumNameField.text.isBlank() && summary.isNotBlank()) {

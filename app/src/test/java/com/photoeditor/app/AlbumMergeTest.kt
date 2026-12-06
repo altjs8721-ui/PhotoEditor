@@ -15,31 +15,49 @@ class AlbumMergeTest {
     @Test
     fun consecutiveDatesBecomeOneRange() {
         assertEquals(
-            "2026-12-01 ~ 2026-12-03",
+            "20261201-1203",
             summarizeAlbumDates(listOf(date("2026-12-01"), date("2026-12-02"), date("2026-12-03")))
+        )
+    }
+
+    @Test
+    fun rangeEndingNextYearKeepsItsYear() {
+        assertEquals(
+            "20261231-20270102",
+            summarizeAlbumDates(listOf(date("2026-12-31"), date("2027-01-01"), date("2027-01-02")))
         )
     }
 
     @Test
     fun separatedDatesAreJoinedWithComma() {
         assertEquals(
-            "2026-11-10, 2026-12-03",
+            "20261110, 20261203",
             summarizeAlbumDates(listOf(date("2026-11-10"), date("2026-12-03")))
         )
     }
 
     @Test
     fun rangesAndLooseDatesAreMixed() {
+        // 병합 팝업 기본 이름이 "20261118, 20261120-1124" 모양이 된다.
         assertEquals(
-            "2026-11-10, 2026-12-01 ~ 2026-12-02",
-            summarizeAlbumDates(listOf(date("2026-11-10"), date("2026-12-01"), date("2026-12-02")))
+            "20261118, 20261120-1124",
+            summarizeAlbumDates(
+                listOf(
+                    date("2026-11-18"),
+                    date("2026-11-20"),
+                    date("2026-11-21"),
+                    date("2026-11-22"),
+                    date("2026-11-23"),
+                    date("2026-11-24")
+                )
+            )
         )
     }
 
     @Test
     fun datesAreDeduplicatedAndSortedBeforeSummarizing() {
         assertEquals(
-            "2026-11-10, 2026-12-01 ~ 2026-12-03",
+            "20261110, 20261201-1203",
             summarizeAlbumDates(
                 listOf(
                     date("2026-12-03"),
@@ -54,12 +72,32 @@ class AlbumMergeTest {
 
     @Test
     fun singleDateStaysAsItIs() {
-        assertEquals("2026-12-01", summarizeAlbumDates(listOf(date("2026-12-01"))))
+        assertEquals("20261201", summarizeAlbumDates(listOf(date("2026-12-01"))))
     }
 
     @Test
     fun emptyDatesMakeAnEmptySummary() {
         assertEquals("", summarizeAlbumDates(emptyList()))
+    }
+
+    @Test
+    fun newAlbumNameDropsTheHyphens() {
+        assertEquals("20261124", albumDateName(date("2026-11-24")))
+        assertEquals("20261124", albumDateRangeName(listOf(date("2026-11-24"))))
+        assertEquals("", albumDateRangeName(emptyList()))
+    }
+
+    @Test
+    fun newAlbumNameUsesStartAndEndDates() {
+        // 같은 해는 끝 날짜를 월·일만, 해가 다르면 끝 날짜도 연도까지 쓴다.
+        assertEquals(
+            "20261121-1122",
+            albumDateRangeName(listOf(date("2026-11-22"), date("2026-11-21")))
+        )
+        assertEquals(
+            "20261231-20270102",
+            albumDateRangeName(listOf(date("2026-12-31"), date("2027-01-02")))
+        )
     }
 
     @Test
@@ -125,5 +163,31 @@ class AlbumMergeTest {
             uniqueMediaFileName("IMG_0001.jpg", setOf("IMG_0001.jpg", "IMG_0001_1.jpg"))
         )
         assertEquals("noext_1", uniqueMediaFileName("noext", setOf("noext")))
+    }
+
+    @Test
+    fun tappingAnExactTokenRemovesOnlyThatToken() {
+        assertEquals(
+            0 until 8,
+            albumNameTokenRemovalRange("20261118, 20261120-1124", "20261118")
+        )
+        assertEquals(
+            10 until 23,
+            albumNameTokenRemovalRange("20261118, 20261120-1124", "20261120-1124")
+        )
+        assertEquals(null, albumNameTokenRemovalRange("20261118", "20261120"))
+    }
+
+    @Test
+    fun tappingADayInsideARangeRemovesTheWholeRange() {
+        // "20261120-1124"의 한쪽만 지우면 "-1124"가 남아 날짜로 읽히지 않으므로 구간 전체를 지운다.
+        assertEquals(
+            10 until 23,
+            albumNameTokenRemovalRange("20261118, 20261120-1124", "20261120")
+        )
+        assertEquals(
+            0 until 17,
+            albumNameTokenRemovalRange("20261231-20270102 부산", "20270102")
+        )
     }
 }

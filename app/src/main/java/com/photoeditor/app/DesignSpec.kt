@@ -39,6 +39,41 @@ internal const val PHOTO_GAP_DP = 1f
 internal const val TITLE_SP = 13
 
 /**
+ * 휴지통 화면 전용 탭 규격.
+ *
+ * - 1차 탭(전체/앨범/사진): [TRASH_PRIMARY_TAB_HEIGHT_DP] 높이, 3등분, 배경 투명,
+ *   [TRASH_PRIMARY_TAB_SP]sp, 선택 SemiBold + [TRASH_PRIMARY_UNDERLINE_DP]dp Accent 밑줄,
+ *   미선택 Normal + [TRASH_PRIMARY_DIVIDER_DP]dp LineWarm 구분선
+ * - 1·2차 사이 간격: [TRASH_TAB_GAP_DP]
+ * - 2차 탭 영역: 탭과 무관하게 항상 [TRASH_SECONDARY_BAR_HEIGHT_DP] 고정 높이,
+ *   [TRASH_SECONDARY_TAB_SP]sp, 항목 사이 [TRASH_SECONDARY_TAB_GAP_DP]dp
+ */
+
+/** 휴지통 1차 탭 한 줄 높이(dp). */
+internal const val TRASH_PRIMARY_TAB_HEIGHT_DP = 36f
+
+/** 휴지통 1차 탭과 2차 탭 영역 사이 간격(dp). */
+internal const val TRASH_TAB_GAP_DP = 2f
+
+/** 휴지통 2차 탭 영역의 고정 높이(dp). 1차 탭 선택과 무관하게 늘 같다. */
+internal const val TRASH_SECONDARY_BAR_HEIGHT_DP = 32f
+
+/** 휴지통 2차 탭 항목 사이 가로 간격(dp). */
+internal const val TRASH_SECONDARY_TAB_GAP_DP = 20f
+
+/** 휴지통 1차 탭 글자 크기(sp). */
+internal const val TRASH_PRIMARY_TAB_SP = 13
+
+/** 휴지통 2차 탭·안내 문구 글자 크기(sp). */
+internal const val TRASH_SECONDARY_TAB_SP = 12
+
+/** 선택된 1차 탭의 밑줄 두께(dp). */
+internal const val TRASH_PRIMARY_UNDERLINE_DP = 2f
+
+/** 미선택 1차 탭의 하단 구분선 두께(dp). */
+internal const val TRASH_PRIMARY_DIVIDER_DP = 0.5f
+
+/**
  * 앱 글꼴: 나눔바른고딕 (NAVER, SIL Open Font License).
  *
  * `res/font`에 넣은 NanumBarunGothic 원본 TTF(Regular/Bold)를 그대로 쓴다.

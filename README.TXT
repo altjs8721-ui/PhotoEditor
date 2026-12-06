@@ -3824,3 +3824,93 @@ AlbumPhotoViewer에서 사진 정보(앨범명 / 해상도·용량)가 Horizonta
 4) 반대로 안쪽으로 끌면 반대쪽 모서리가 제자리에 남은 채 자연스럽게 줄어드는지
 5) 변 핸들(위·아래·왼쪽·오른쪽)도 같은 규칙으로 커지고 줄어드는지
 6) 두 손가락으로 확대한 상태에서도 1)·2)가 그대로인지
+
+============================================================
+[2026-12-06 휴지통 1·2차 탭 UI 개편 — 무테 밑줄 탭(36dp) · 간격 2dp · 2차 영역 고정 32dp]
+============================================================
+
+1) 무엇을 고쳤나
+
+휴지통 화면의 1차 탭(전체/앨범/사진)과 2차 탭(전체·원본·편집·용량)을 인수인계서 규격대로
+다시 그렸다. 복원된 항목 화면, 홈, 갤러리, 앨범, 백업 등 다른 화면은 손대지 않았다.
+
+- 1차 탭
+  · 높이 36dp, 3개 항목을 weight(1f)로 균등 분할, 배경은 투명.
+  · 선택: Accent 글자 + 칸 바닥 2dp Accent 밑줄. 미선택: Ink 글자 + 0.5dp LineWarm 구분선.
+    칸 간격을 없애 두 탭의 밑줄이 한 줄로 이어지고, 선택된 칸만 2dp로 두꺼워진다.
+  · 나눔바른고딕 13sp, 선택 SemiBold(600) / 미선택 Normal(400).
+  · 라운드 카드·배경 박스·테두리를 없애고 36dp 전체를 터치 영역으로 쓴다.
+  · 상태가 바뀌어도 글자는 칸 중앙에 그대로 있고 선만 두꺼워지므로, 탭을 눌러도 글자가
+    위아래로 흔들리지 않는다.
+
+- 1·2차 탭 사이 간격 2dp
+  · 예전에는 `trash-tabs`와 `trash-filters`가 각각 그리드 아이템이라 카드 간격(2dp)이 두 줄
+    사이에 한 번 더 끼었다.
+  · 이제 1차 탭 + Spacer(2dp) + 2차 탭 영역을 하나의 헤더(`TrashTabsHeader`)로 묶어
+    그리드 아이템도 하나(`trash-header`)만 둔다. 두 탭 사이는 정확히 2dp다.
+
+- 2차 탭 영역(고정 32dp)
+  · 1차 탭 선택(all / albums / photos)과 무관하게 늘 32dp 높이를 차지한다.
+    표시·숨김 애니메이션(AnimatedVisibility 등)을 두지 않아 탭을 바꿔도 아래 목록의
+    시작 Y가 100% 같다.
+  · `전체` 탭: 필터 버튼 없이 같은 32dp 칸 왼쪽(수직 중앙)에 "모든 항목"(12sp, Muted, Normal).
+  · `앨범` 탭: 전체 / 편집(crop) / 용량(expand).
+  · `사진` 탭: 전체 / 원본(camera) / 편집(crop) / 용량(expand).
+  · 항목 배경·테두리·밑줄 없음. 균등 분할 대신 왼쪽부터 Arrangement.spacedBy(20dp),
+    수직 중앙 정렬. 12sp 나눔바른고딕, 선택 Accent + SemiBold / 미선택 Muted + Normal.
+    아이콘은 기존 13dp 그대로 쓴다.
+
+- 분류·필터링 로직, 앨범 벤토 그리드, 사진 3열 그리드, 선택 배지, 전체 선택, 복구,
+  영구 삭제는 그대로다. 빈 안내 문구 3종도 그대로다.
+
+- 드래그 선택(`dragIndexAt`)의 머리말 판정(`onHeader`)은 헤더 아이템 하나를 기준으로
+  동작한다. 그리드 카드 키가 아닌 아이템(=`trash-header`) 안에서 길게 누르면 null을 돌려
+  아래 카드가 잘못 선택되지 않는다.
+
+2) 방법
+
+- 휴지통 전용 컴포저블을 새 파일로 분리했다. `RestoredPreviewContent`가 쓰는 기존
+  `TrashFilterTab`(SurfaceWarm 배경 칩)은 그대로 두고, 휴지통은 `TrashTabsHeader`
+  (`TrashPrimaryTab` / `TrashSecondaryTab`)를 쓴다. 복원된 항목 화면은 이번 변경 전과
+  똑같이 보인다.
+- 규격 숫자는 `DesignSpec.kt`에 상수로 모으고(`TRASH_*`), 탭 목록·안내 문구는 순수 함수
+  `trashSubTabs(selectedTab)`로 뽑아 단위 테스트가 같은 값을 검사하게 했다.
+- 필터 키 상수(`TRASH_FILTER_ALL/ORIGINAL/EDITED/COMPRESSED`)는 `TrashTabs.kt`로 옮겼다
+  (같은 패키지의 internal 상수라 기존 호출부는 그대로 컴파일된다).
+
+3) 수정 파일
+
+- app/src/main/java/com/photoeditor/app/TrashTabs.kt — 새 파일. 1·2차 탭 헤더, 탭 항목
+  2종, 필터 키, `trashSubTabs()`, `trashHeaderHeightDp()`, "모든 항목" 문구.
+- app/src/main/java/com/photoeditor/app/DesignSpec.kt — 휴지통 탭 규격 상수 8개 추가
+  (36dp / 2dp / 32dp / 20dp / 13sp / 12sp / 2dp 밑줄 / 0.5dp 구분선).
+- app/src/main/java/com/photoeditor/app/MainActivity.kt — `TrashScreenContent`의 그리드에서
+  `trash-tabs` + 조건부 `trash-filters` 두 아이템을 `trash-header` 하나로 교체. 필터 키 상수
+  이동, `TrashFilterTab`에 "복원 화면 전용" 주석.
+- app/src/test/java/com/photoeditor/app/TrashTabsTest.kt — 새 파일. 헤더 높이(70dp)·탭
+  목록·라벨·아이콘·순서 검사 6개.
+- app/src/test/java/com/photoeditor/app/DesignSpecTest.kt — 휴지통 탭 규격 상수 검사 1개 추가.
+- README.TXT — 이 기록.
+
+4) 검증 (2026-12-06, 이 작업 환경)
+
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew testDebugUnitTest --max-workers=1
+  -Pandroid.builder.sdkDownload=false` → BUILD SUCCESSFUL. 전체 365개 중 실패 0.
+  (TrashTabsTest 6, DesignSpecTest 6)
+- `JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 sh gradlew assembleDebug --max-workers=1
+  -Pandroid.builder.sdkDownload=false` → BUILD SUCCESSFUL.
+  APK: app/build/outputs/apk/debug/app-debug.apk
+
+5) 실기기(갤럭시) 확인 항목
+
+1) 휴지통 1차 탭 3개가 배경 박스 없이 글자와 밑줄만으로 보이고, 선택된 칸만 2dp 진한
+   올리브 밑줄 + SemiBold로 보이는지
+2) 미선택 칸의 0.5dp 연한 선이 선택 칸의 밑줄과 한 줄로 이어져 보이는지
+3) 1차 탭과 2차 탭 사이가 2dp로 붙어 있고, 예전처럼 두 줄이 벌어져 보이지 않는지
+4) `전체` 탭에서 2차 줄 왼쪽에 "모든 항목"만 보이고, 목록 첫 카드의 시작 높이가
+   `앨범`·`사진` 탭으로 바꿨을 때와 정확히 같은지(탭을 오가며 카드가 위아래로 튀지 않는지)
+5) `앨범` 탭에서 전체·편집·용량, `사진` 탭에서 전체·원본·편집·용량이 20dp 간격으로
+   왼쪽부터 놓이고, 선택 항목만 진한 올리브 + SemiBold인지
+6) 2차 필터를 눌러도 배경 박스나 밑줄이 생기지 않고 글자·아이콘 색만 바뀌는지
+7) 1차 탭이나 2차 탭 줄을 길게 누른 채 아래로 끌어도 엉뚱한 카드가 선택되지 않는지
+8) 복원된 항목 화면(복원 후 바로보기)의 탭·필터는 예전 칩 모양 그대로인지

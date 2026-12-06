@@ -341,10 +341,7 @@ private fun trashTypeLabel(relativePath: String): String = when (trashPhotoTypeI
     else -> "원본"
 }
 
-private const val TRASH_FILTER_ALL = "all"
-private const val TRASH_FILTER_ORIGINAL = "original"
-private const val TRASH_FILTER_EDITED = "edited"
-private const val TRASH_FILTER_COMPRESSED = "compressed"
+// 휴지통 필터 키(TRASH_FILTER_*)와 휴지통 탭 헤더는 TrashTabs.kt에 있다.
 
 // 앨범 위치(최빈 도시) 계산 시 역지오코딩할 좌표 버킷의 최대 개수.
 // 여행 사진이 수백 장이어도 Geocoder 호출은 이 값 이상 늘리지 않는다.
@@ -4234,40 +4231,16 @@ private fun TrashScreenContent(
                     horizontalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp),
                     verticalArrangement = Arrangement.spacedBy(CARD_GAP_DP.dp)
                 ) {
-                    item(key = "trash-tabs", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(6) }) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TrashFilterTab("전체", selectedTab == "all", Modifier.weight(1f)) { onTabChange("all") }
-                            TrashFilterTab("앨범", selectedTab == "albums", Modifier.weight(1f)) { onTabChange("albums") }
-                            TrashFilterTab("사진", selectedTab == "photos", Modifier.weight(1f)) { onTabChange("photos") }
-                        }
+                    // 1차 탭과 2차 탭 영역을 한 덩어리로 묶어, 그리드의 카드 간격이 사이에 끼어들지 않게 한다.
+                    // 두 탭 사이 간격 2dp와 2차 영역 32dp는 헤더 안에서 정해진다.
+                    item(key = "trash-header", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(6) }) {
+                        TrashTabsHeader(
+                            selectedTab = selectedTab,
+                            subFilter = subFilter,
+                            onTabChange = onTabChange,
+                            onSubFilterChange = onSubFilterChange
+                        )
                     }
-                    if (selectedTab != "all") {
-                        item(key = "trash-filters", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(6) }) {
-                            // 짧은 라벨과 아이콘으로 정리해 작은 화면에서도 한 줄에 유지한다.
-                            val filters: List<Triple<String, String, String?>> = if (selectedTab == "albums") {
-                                listOf(
-                                    Triple(TRASH_FILTER_ALL, "전체", null),
-                                    Triple(TRASH_FILTER_EDITED, "편집", "crop"),
-                                    Triple(TRASH_FILTER_COMPRESSED, "용량", "expand")
-                                )
-                            } else {
-                                listOf(
-                                    Triple(TRASH_FILTER_ALL, "전체", null),
-                                    Triple(TRASH_FILTER_ORIGINAL, "원본", "camera"),
-                                    Triple(TRASH_FILTER_EDITED, "편집", "crop"),
-                                    Triple(TRASH_FILTER_COMPRESSED, "용량", "expand")
-                                )
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                filters.forEach { (key, label, icon) ->
-                                    TrashFilterTab(label, subFilter == key, Modifier.weight(1f), icon) {
-                                        onSubFilterChange(key)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     // 본문 섹션 제목("앨범 N개" / "사진 N장") 없이 카드와 그리드가 바로 이어진다.
                     // 빈 안내는 해당 탭을 직접 골랐을 때만 보여 준다.
                     if (selectedTab == "albums" && albums.isEmpty()) {
@@ -4692,6 +4665,8 @@ private fun TrashFilterTab(
     icon: String? = null,
     onClick: () -> Unit
 ) {
+    // 복원된 항목 화면(RestoredPreviewContent) 전용 모양이다. 휴지통 화면은
+    // TrashTabs.kt의 TrashTabsHeader(무테·밑줄 탭)를 쓰므로 이 컴포저블을 건드리지 않는다.
     Row(
         modifier.clip(RoundedCornerShape(CARD_CORNER_DP.dp))
             .background(if (selected) AccentSoft else SurfaceWarm)

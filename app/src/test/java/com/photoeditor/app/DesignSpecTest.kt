@@ -45,4 +45,20 @@ class DesignSpecTest {
         assertEquals(FontWeight.SemiBold, SectionTitleStyle.fontWeight)
         assertEquals(NanumBarunGothic, SectionTitleStyle.fontFamily)
     }
+
+    @Test
+    fun trashTabsUseTheHandoverSpec() {
+        // 1차 탭 36dp·3등분, 1·2차 사이 2dp, 2차 영역 고정 32dp.
+        assertEquals(36f, TRASH_PRIMARY_TAB_HEIGHT_DP, 0f)
+        assertEquals(2f, TRASH_TAB_GAP_DP, 0f)
+        assertEquals(32f, TRASH_SECONDARY_BAR_HEIGHT_DP, 0f)
+        // 1차 13sp, 2차 12sp.
+        assertEquals(13, TRASH_PRIMARY_TAB_SP)
+        assertEquals(12, TRASH_SECONDARY_TAB_SP)
+        // 선택 2dp Accent 밑줄, 미선택 0.5dp LineWarm 구분선.
+        assertEquals(2f, TRASH_PRIMARY_UNDERLINE_DP, 0f)
+        assertEquals(0.5f, TRASH_PRIMARY_DIVIDER_DP, 0f)
+        // 2차 항목은 균등 분할하지 않고 20dp 간격으로 좌측부터 놓는다.
+        assertEquals(20f, TRASH_SECONDARY_TAB_GAP_DP, 0f)
+    }
 }

@@ -6,86 +6,45 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 편집 앨범 상단 `⋮` 더보기 메뉴의 항목 순서와 활성 규칙을 확인한다.
- * (실제 팝업 렌더링은 Compose 화면이라 단위 테스트에서 제외한다.)
+ * 편집한 앨범 목록의 두 자리(상단 `⋮` 메뉴, 하단 선택 바)의 항목·순서·활성 규칙을 확인한다.
+ * (실제 팝업·바 렌더링은 Compose 화면이라 단위 테스트에서 제외한다.)
  */
 class AlbumOverflowMenuTest {
 
     @Test
-    fun menuKeepsTheAgreedOrder() {
+    fun overflowMenuKeepsOnlyRenameAndDelete() {
+        // 사진을 다루는 동작(원본 정리·재편집·용량 조절·앨범 합치기)은 하단 선택 바로 내려갔다.
         assertEquals(
-            listOf("재편집", "용량 조절", "이름 변경", "병합", "원본 정리", "앨범 삭제"),
+            listOf("이름 변경", "앨범 삭제"),
             ALBUM_OVERFLOW_ORDER.map { it.label }
         )
-    }
-
-    @Test
-    fun everyMenuItemsUsesItsLucideIcon() {
         assertEquals(
-            listOf("pencil-line", "scaling", "pencil-line", "merge", "shredder", "trash"),
+            listOf("pencil-line", "trash"),
             ALBUM_OVERFLOW_ORDER.map { it.icon }
         )
-        // 메뉴에 쓰는 아이콘은 모두 등록되어 있어야 한다(없으면 아이콘이 없이 글자만 나온다).
+        // 메뉴에 쓰는 아이콘은 모두 등록되어 있어야 한다(없으면 아이콘 없이 글자만 나온다).
         ALBUM_OVERFLOW_ORDER.forEach { action ->
             assertTrue("${action.label} 아이콘(${action.icon})이 없습니다", LucideIcons.has(action.icon))
         }
     }
 
     @Test
+    fun overflowMenuNoLongerHoldsTheAlbumPhotoActions() {
+        // 예전 ⋮ 메뉴에 있던 네 동작은 이름만 보고 다시 상단으로 올라오지 않게 못 박아 둔다.
+        val labels = ALBUM_OVERFLOW_ORDER.map { it.label }
+        assertFalse(labels.contains("원본 정리"))
+        assertFalse(labels.contains("재편집"))
+        assertFalse(labels.contains("용량 조절"))
+        assertFalse(labels.contains("앨범 합치기"))
+        assertFalse(labels.contains("병합"))
+        assertEquals(2, AlbumOverflowAction.entries.size)
+    }
+
+    @Test
     fun backupIsNoLongerInTheAlbumOverflowMenu() {
-        // 백업·백업 이력은 ⋮ 메뉴에서 걷어내고 홈 화면 맨 아래 [백업] 메뉴로 옮겼다.
-        assertFalse(ALBUM_OVERFLOW_ORDER.any { it.label == "백업" })
-        assertFalse(ALBUM_OVERFLOW_ORDER.any { it.label == "백업 이력" })
+        // 백업·백업 이력은 홈 화면 맨 아래 [백업] 메뉴로 옮겼다.
+        assertFalse(ALBUM_OVERFLOW_ORDER.any { it.label.contains("백업") })
         assertFalse(AlbumOverflowAction.entries.any { it.label.contains("백업") })
-    }
-
-    @Test
-    fun dividerSitsBetweenAlbumManagementAndDeletion() {
-        // 구분선은 "원본 정리" 바로 위 한 곳뿐이다. 위는 앨범 관리, 아래는 파일·앨범 삭제.
-        assertEquals(
-            listOf(AlbumOverflowAction.CLEANUP_ORIGINALS),
-            ALBUM_OVERFLOW_ORDER.filter { albumOverflowDividerAbove(it) }
-        )
-        assertEquals(
-            listOf(
-                AlbumOverflowAction.REEDIT,
-                AlbumOverflowAction.RESIZE,
-                AlbumOverflowAction.RENAME,
-                AlbumOverflowAction.MERGE
-            ),
-            ALBUM_OVERFLOW_ORDER.takeWhile { !albumOverflowDividerAbove(it) }
-        )
-    }
-
-    @Test
-    fun reeditNeedsAtLeastOneAlbum() {
-        assertFalse(isAlbumOverflowActionEnabled(AlbumOverflowAction.REEDIT, 0))
-        assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.REEDIT, 1))
-        assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.REEDIT, 3))
-    }
-
-    @Test
-    fun cleanupOriginalsNeedsAtLeastOneAlbum() {
-        assertFalse(isAlbumOverflowActionEnabled(AlbumOverflowAction.CLEANUP_ORIGINALS, 0))
-        assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.CLEANUP_ORIGINALS, 1))
-        assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.CLEANUP_ORIGINALS, 4))
-    }
-
-    @Test
-    fun deleteNeedsAtLeastOneAlbum() {
-        for (count in 0..3) {
-            assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.DELETE, count) == (count > 0))
-        }
-        assertFalse(isAlbumOverflowActionEnabled(AlbumOverflowAction.DELETE, 0))
-    }
-
-    @Test
-    fun resizeNeedsAtLeastOneAlbum() {
-        // 용량 조절은 고른 앨범마다 각각 복사하므로 여러 앨범을 골라도 켠다.
-        assertFalse(isAlbumOverflowActionEnabled(AlbumOverflowAction.RESIZE, 0))
-        assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.RESIZE, 1))
-        assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.RESIZE, 2))
-        assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.RESIZE, 5))
     }
 
     @Test
@@ -96,10 +55,64 @@ class AlbumOverflowMenuTest {
     }
 
     @Test
-    fun mergeNeedsTwoAlbums() {
-        assertFalse(isAlbumOverflowActionEnabled(AlbumOverflowAction.MERGE, 0))
-        assertFalse(isAlbumOverflowActionEnabled(AlbumOverflowAction.MERGE, 1))
-        assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.MERGE, 2))
-        assertTrue(isAlbumOverflowActionEnabled(AlbumOverflowAction.MERGE, 5))
+    fun albumDeleteNeedsAtLeastOneAlbum() {
+        for (count in 0..3) {
+            assertEquals(
+                "선택 ${count}개",
+                count > 0,
+                isAlbumOverflowActionEnabled(AlbumOverflowAction.DELETE, count)
+            )
+        }
+    }
+
+    @Test
+    fun bottomBarKeepsTheAgreedLeftToRightOrder() {
+        // 썸 존을 고려한 확정 순서: 원본 정리 → 재편집 → 용량 조절 → 앨범 합치기.
+        assertEquals(
+            listOf("원본 정리", "재편집", "용량 조절", "앨범 합치기"),
+            ALBUM_ACTION_BAR_ORDER.map { it.label }
+        )
+    }
+
+    @Test
+    fun bottomBarUsesTheCheckedLucideIcons() {
+        assertEquals(
+            listOf("shredder", "crop", "expand", "merge"),
+            ALBUM_ACTION_BAR_ORDER.map { it.icon }
+        )
+        ALBUM_ACTION_BAR_ORDER.forEach { action ->
+            assertTrue("${action.label} 아이콘(${action.icon})이 없습니다", LucideIcons.has(action.icon))
+        }
+        // 네 버튼이 모두 한 줄에 들어가야 하므로 한 항목도 빠지거나 겹치지 않는다.
+        assertEquals(4, ALBUM_ACTION_BAR_ORDER.size)
+        assertEquals(ALBUM_ACTION_BAR_ORDER.size, AlbumAction.entries.size)
+    }
+
+    @Test
+    fun mergeIsCalledAlbumMergeAndNeedsTwoAlbums() {
+        // '병합'은 '앨범 합치기'로 이름을 바꿨고, 두 앨범을 골라야 켜진다.
+        val merge = ALBUM_ACTION_BAR_ORDER.single { it.icon == "merge" }
+        assertEquals("앨범 합치기", merge.label)
+        assertFalse(isAlbumActionEnabled(AlbumAction.MERGE, 0))
+        assertFalse(isAlbumActionEnabled(AlbumAction.MERGE, 1))
+        assertTrue(isAlbumActionEnabled(AlbumAction.MERGE, 2))
+        assertTrue(isAlbumActionEnabled(AlbumAction.MERGE, 5))
+    }
+
+    @Test
+    fun theOtherThreeActionsNeedOneAlbum() {
+        for (count in 0..3) {
+            for (action in listOf(
+                AlbumAction.CLEANUP_ORIGINALS,
+                AlbumAction.REEDIT,
+                AlbumAction.RESIZE
+            )) {
+                assertEquals(
+                    "${action.label} 선택 ${count}개",
+                    count > 0,
+                    isAlbumActionEnabled(action, count)
+                )
+            }
+        }
     }
 }

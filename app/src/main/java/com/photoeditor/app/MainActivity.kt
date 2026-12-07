@@ -103,7 +103,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -1100,6 +1099,8 @@ private fun PhotoEditorApp() {
     var showDeleteAlbumDialog by remember { mutableStateOf(false) }
     // 편집 앨범 상단 ⋮ 더보기 메뉴 팝업
     var showAlbumOverflowMenu by remember { mutableStateOf(false) }
+    // 앨범 사진 목록(albumPhotos) 상단 ⋮ 더보기 메뉴 팝업. 하단에서 걷어낸 [삭제]가 여기로 올라왔다.
+    var showAlbumPhotoOverflowMenu by remember { mutableStateOf(false) }
     var backupInitialPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var backupStartsOnHistory by remember { mutableStateOf(false) }
     // 용량 조절: `용량 조절` 앨범에서 길게 눌러 [용량 조절]을 누르면 뜨는 설정 팝업과 압축 진행 상태.
@@ -2365,7 +2366,10 @@ private fun PhotoEditorApp() {
             selectedTrashUris.clear()
         }
         if (screen != "trash" && screen != "trashAlbumPhotos") selectedTrashUris.clear()
-        if (screen != "albumPhotos") albumSelectedUris.clear()
+        if (screen != "albumPhotos") {
+            albumSelectedUris.clear()
+            showAlbumPhotoOverflowMenu = false
+        }
         previousScreen = screen
     }
 
@@ -2374,27 +2378,30 @@ private fun PhotoEditorApp() {
     }
 
     val inEditor = editorQueue.isNotEmpty() && editorIndex in editorQueue.indices
-    // 화면별 선택 상태가 있으면 먼저 해제하고 true를 돌려준다. 뒤로가기(상단 ‹ / 시스템)의 공통 첫 단계다.
-    fun clearSelectionStep(): Boolean = when {
-        (screen == "trash" || screen == "trashAlbumPhotos") && selectedTrashUris.isNotEmpty() -> {
-            selectedTrashUris.clear()
-            true
-        }
-        (screen == "editAlbums" || screen == "uploadAlbums") &&
-                (albumManagementMode || selectedAlbumPaths.isNotEmpty()) -> {
-            albumManagementMode = false
-            selectedAlbumPaths.clear()
-            true
-        }
-        screen == "albumPhotos" && albumSelectedUris.isNotEmpty() -> {
-            albumSelectedUris.clear()
-            true
-        }
-        screen == "gallery" && selected.isNotEmpty() -> {
-            selected.clear()
-            true
-        }
+    // 지금 화면에 선택된 항목(휴지통·앨범·사진·갤러리)이 있는지. 뒤로가기 한 단계를 정할 때 쓴다.
+    fun hasScreenSelection(): Boolean = when (screen) {
+        "trash", "trashAlbumPhotos" -> selectedTrashUris.isNotEmpty()
+        "editAlbums", "uploadAlbums" -> albumManagementMode || selectedAlbumPaths.isNotEmpty()
+        "albumPhotos" -> albumSelectedUris.isNotEmpty()
+        "gallery" -> selected.isNotEmpty()
         else -> false
+    }
+    // 화면별 선택 상태가 있으면 먼저 해제하고 true를 돌려준다. 뒤로가기(상단 ‹ / 시스템)의 공통 첫 단계다.
+    fun clearSelectionStep(): Boolean {
+        if (!hasScreenSelection()) return false
+        when (screen) {
+            "trash", "trashAlbumPhotos" -> selectedTrashUris.clear()
+            "editAlbums", "uploadAlbums" -> {
+                albumManagementMode = false
+                selectedAlbumPaths.clear()
+            }
+            "albumPhotos" -> {
+                albumSelectedUris.clear()
+                showAlbumPhotoOverflowMenu = false
+            }
+            "gallery" -> selected.clear()
+        }
+        return true
     }
     // 편집 화면을 닫고 갤러리 목록을 새로고침한다. 앞서 다른 사진을 [저장]해 기기에 편집본이
     // 생겼을 수 있으므로, 변경 사항 없이 나갈 때도 목록을 다시 읽어 새 파일이 바로 보이게 한다.
@@ -2420,9 +2427,21 @@ private fun PhotoEditorApp() {
                 infoMessage = "사진을 저장하는 중입니다. 잠시 후 다시 시도해 주세요."
         }
     }
-    BackHandler(enabled = !inEditor && screen != "home" && !showAlbumPhotoViewer) {
-        // 선택 모드에서는 화면을 나가기 전에 선택을 먼저 해제한다.
-        if (clearSelectionStep()) return@BackHandler
+    BackHandler(enabled = !inEditor && (showAlbumPhotoViewer || screen != "home")) {
+        // 뒤로가기 처리는 이 한 곳에서만 한다. 크게 보기(뷰어)는 자기 BackHandler를 두지 않으므로,
+        // 두 콜백의 등록 순서에 따라 한 번이 먹히지 않는 일이 생기지 않는다.
+        // 뷰어가 떠 있으면 확대 여부·상단 바 표시·사진 선택과 상관없이 언제나 뷰어만 닫는다.
+        when (albumBackStep(showAlbumPhotoViewer, hasSelection = hasScreenSelection())) {
+            AlbumBackStep.CLOSE_VIEWER -> {
+                showAlbumPhotoViewer = false
+                return@BackHandler
+            }
+            AlbumBackStep.CLEAR_SELECTION -> {
+                clearSelectionStep()
+                return@BackHandler
+            }
+            AlbumBackStep.LEAVE_SCREEN -> Unit
+        }
         if (screen == "trashAlbumPhotos") selectedTrashUris.clear()
         screen = when (screen) {
             "visibleFolders" -> "settings"
@@ -2579,24 +2598,21 @@ private fun PhotoEditorApp() {
                     }
                 }
                 AnimatedVisibility(visible = screen == "albumPhotos" && albumSelectedUris.isNotEmpty()) {
-                    // 앨범 상세의 다중 선택 바. [편집]은 고른 사진들을 순서대로 편집기에 올리고,
-                    // [삭제]는 시스템 휴지통으로 보낸다. 편집 앨범(편집본)에서는 고른 사진만
-                    // 현재 앨범 이름으로 용량 조절 앨범에 복사하는 [용량 조절]을 [편집] 옆에 둔다.
+                    // 앨범 상세의 다중 선택 바. [재편집]은 고른 사진들을 순서대로 편집기에 올리고,
+                    // 편집 앨범(편집본)에서는 고른 사진만 현재 앨범 이름으로 용량 조절 앨범에 복사하는
+                    // [용량 조절]을 옆에 둔다. [삭제]는 되돌리기 어려운 동작이라 이 바에서 걷어내고
+                    // 상단 ⋮ 메뉴로 올렸다(선택이 있을 때만 켜진다).
                     val albumForBar = activeAlbum
                     val canCopyToResize = isReeditAlbumPath(albumForBar?.relativePath)
                     SlimSelectionBar(
                         badgeText = "${albumSelectedUris.size}개 선택됨",
                         modifier = Modifier.fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        destructiveLabel = "삭제",
-                        destructiveIcon = "trash",
-                        destructiveEnabled = albumSelectedUris.isNotEmpty(),
-                        onDestructive = { requestMoveToTrash(albumSelectedUris.toList()) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         SlimBarButton(
-                            "pencil-line",
-                            "편집",
+                            "crop",
+                            "재편집",
                             enabled = albumForBar != null,
                             modifier = Modifier.weight(1f)
                         ) {
@@ -2613,7 +2629,7 @@ private fun PhotoEditorApp() {
                         if (canCopyToResize) {
                             Box(Modifier.width(1.dp).height(18.dp).background(LineWarm))
                             SlimBarButton(
-                                "scaling",
+                                "expand",
                                 "용량 조절",
                                 enabled = albumForBar != null,
                                 modifier = Modifier.weight(1f)
@@ -2626,9 +2642,36 @@ private fun PhotoEditorApp() {
                         }
                     }
                 }
+                AnimatedVisibility(visible = screen == "editAlbums" && albumManagementMode) {
+                    // 편집한 앨범(editAlbums)을 길게 눌러 고른 동안의 하단 선택 바.
+                    // 아이콘·제목을 위아래로 쌓은 네 칸을 같은 폭으로 놓아 좁은 화면에서도
+                    // 글자가 잘리거나 서로 겹치지 않게 한다(네 칸 모두 손가락이 닿는 높이 52dp 이상).
+                    // 앨범 삭제·이름 변경은 되돌리기 어려운 앨범 자체 동작이라 상단 ⋮ 에만 둔다.
+                    SlimSelectionBar(
+                        badgeText = "${selectedAlbumPaths.size}개 선택됨",
+                        modifier = Modifier.fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        ALBUM_ACTION_BAR_ORDER.forEach { action ->
+                            AlbumActionButton(
+                                icon = action.icon,
+                                label = action.label,
+                                enabled = isAlbumActionEnabled(action, selectedAlbumPaths.size),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                when (action) {
+                                    AlbumAction.CLEANUP_ORIGINALS -> openOriginalCleanup()
+                                    AlbumAction.REEDIT -> startReeditAlbums(selectedAlbumPaths.toList())
+                                    AlbumAction.RESIZE -> copyAlbumsToResize(selectedAlbumPaths.toList())
+                                    AlbumAction.MERGE -> openMergeAlbumsDialog()
+                                }
+                            }
+                        }
+                    }
+                }
                 AnimatedVisibility(visible = screen == "uploadAlbums" && albumManagementMode) {
-                    // 편집 앨범(editAlbums)은 하단 선택 바를 두지 않는다. 관리 동작은 상단 ⋮ 더보기 메뉴로 옮겼고,
-                    // 용량 조절 앨범(uploadAlbums)의 선택 바는 [병합 | 용량 조절] 두 버튼을 둔다.
+                    // 용량 조절 앨범(uploadAlbums)의 선택 바는 [앨범 합치기 | 용량 조절] 두 버튼을 둔다.
                     // (이름 변경은 편집 앨범 전용이라 여기 두지 않는다. 용량 조절 앨범은 복사본이라 이름을 바꾸지 않는다.)
                     val selectedUploadAlbums = uploadAlbums.filter { it.relativePath in selectedAlbumPaths }
                     SlimSelectionBar(
@@ -2646,7 +2689,7 @@ private fun PhotoEditorApp() {
                     ) {
                         SlimBarButton(
                             "merge",
-                            "병합",
+                            "앨범 합치기",
                             enabled = selectedAlbumPaths.size >= 2
                         ) { openMergeAlbumsDialog() }
                         Box(Modifier.width(1.dp).height(18.dp).background(LineWarm))
@@ -2729,15 +2772,10 @@ private fun PhotoEditorApp() {
                                 shape = RoundedCornerShape(CARD_CORNER_DP.dp),
                                 containerColor = SurfaceWarm
                             ) {
+                                // 앨범 안의 사진을 다루는 동작(원본 정리·재편집·용량 조절·앨범 합치기)은
+                                // 길게 눌러 고른 뒤 하단 선택 바에서 하고, 여기에는 앨범 자체를 다루는
+                                // [이름 변경]과 [앨범 삭제] 두 항목만 남긴다(항목이 둘뿐이라 구분선은 없다).
                                 ALBUM_OVERFLOW_ORDER.forEach { action ->
-                                    // 앨범 관리(백업·용량·이름·병합)와 파일·앨범 삭제를 구분선으로 나눈다.
-                                    if (albumOverflowDividerAbove(action)) {
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(vertical = 4.dp),
-                                            thickness = 1.dp,
-                                            color = LineWarm
-                                        )
-                                    }
                                     val enabled = isAlbumOverflowActionEnabled(action, selectedAlbumPaths.size)
                                     val contentColor = when {
                                         !enabled -> Muted.copy(alpha = 0.45f)
@@ -2760,13 +2798,7 @@ private fun PhotoEditorApp() {
                                         onClick = {
                                             showAlbumOverflowMenu = false
                                             when (action) {
-                                                AlbumOverflowAction.REEDIT ->
-                                                    startReeditAlbums(selectedAlbumPaths.toList())
-                                                AlbumOverflowAction.RESIZE ->
-                                                    copyAlbumsToResize(selectedAlbumPaths.toList())
                                                 AlbumOverflowAction.RENAME -> openRenameAlbumDialog()
-                                                AlbumOverflowAction.MERGE -> openMergeAlbumsDialog()
-                                                AlbumOverflowAction.CLEANUP_ORIGINALS -> openOriginalCleanup()
                                                 AlbumOverflowAction.DELETE -> showDeleteAlbumDialog = true
                                             }
                                         }
@@ -3317,7 +3349,52 @@ private fun PhotoEditorApp() {
                                     EditorialHeader(
                                         title = album.name,
                                         subtitle = editorialDateLabel(album.photos)
-                                    )
+                                    ) {
+                                        // 하단 선택 바에서 걷어낸 [삭제]는 상단 오른쪽 ⋮ 메뉴로 올라왔다.
+                                        // 사진을 고르지 않았으면 항목이 꺼져 있고, 누르면 고른 사진들을
+                                        // 시스템 휴지통으로 보낸다(끝나면 finishTrashRequest가 선택을 비운다).
+                                        Box {
+                                            Box(
+                                                Modifier.size(44.dp).clip(CircleShape)
+                                                    .clickable { showAlbumPhotoOverflowMenu = true }
+                                                    .semantics { contentDescription = "더보기" },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                LucideIcon("ellipsis-vertical", Modifier.size(24.dp))
+                                            }
+                                            DropdownMenu(
+                                                expanded = showAlbumPhotoOverflowMenu,
+                                                onDismissRequest = { showAlbumPhotoOverflowMenu = false },
+                                                shape = RoundedCornerShape(CARD_CORNER_DP.dp),
+                                                containerColor = SurfaceWarm
+                                            ) {
+                                                val deleteEnabled = albumSelectedUris.isNotEmpty()
+                                                val deleteColor = if (deleteEnabled) {
+                                                    Color(0xFFC65C5C)
+                                                } else {
+                                                    Muted.copy(alpha = 0.45f)
+                                                }
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            "삭제",
+                                                            color = deleteColor,
+                                                            fontSize = 15.sp,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        LucideIcon("trash", Modifier.size(19.dp), color = deleteColor)
+                                                    },
+                                                    enabled = deleteEnabled,
+                                                    onClick = {
+                                                        showAlbumPhotoOverflowMenu = false
+                                                        requestMoveToTrash(albumSelectedUris.toList())
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
                                     // 일반 탭은 크게 보기, 선택 중 탭은 개별 토글,
                                     // 길게 누른 뒤 드래그하면 범위 연속 선택/해제한다.
                                     val albumPhotoDrag = remember { DragRangeGesture<Uri>() }
@@ -3559,7 +3636,6 @@ private fun PhotoEditorApp() {
                 photos = viewerAlbum.photos,
                 initialIndex = albumViewerStartIndex,
                 albumName = viewerAlbum.name,
-                onClose = { showAlbumPhotoViewer = false },
                 onAlbumEmpty = {
                     // 남은 사진이 없으면 앨범 상세 대신 앨범 목록으로 돌아간다.
                     showAlbumPhotoViewer = false
@@ -4556,8 +4632,9 @@ private fun SlimSelectionBar(
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    // 버튼을 같은 폭으로 나누지 않고 내용 폭대로 두어, 앨범 바의
-                    // [이름 변경 | 병합 | 용량] 세 버튼이 한 줄에 깔끔히 들어가게 한다.
+                    // 버튼을 같은 폭으로 나누지 않고 내용 폭대로 두어, 두세 버튼짜리 바
+                    // ([재편집 | 용량 조절], [앨범 합치기 | 용량 조절])가 한 줄에 깔끔히 들어가게 한다.
+                    // 네 칸짜리 앨범 관리 바는 버튼 쪽에서 weight를 줘 같은 폭으로 나눈다.
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     content = content
                 )
@@ -4601,6 +4678,46 @@ private fun SlimBarButton(
         LucideIcon(icon, Modifier.size(15.dp), color = contentColor)
         Spacer(Modifier.size(3.dp))
         Text(label, color = contentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+/**
+ * 앨범 관리(편집한 앨범) 하단 바의 큰 버튼 하나.
+ *
+ * 썸이 닿기 쉽게 아이콘을 위에, 제목을 아래에 쌓고 네 칸을 같은 폭으로 나눈다([AlbumAction]).
+ * 좁은 화면(360dp)에서도 "앨범 합치기"가 잘리거나 두 줄로 겹치지 않도록 글자를 11sp 한 줄로 두고,
+ * 아이콘은 19dp로 줄여 글자 폭을 넣어 준다. 버튼 높이는 터치 최소 영역(48dp)보다 큰 52dp다.
+ */
+@Composable
+private fun AlbumActionButton(
+    icon: String,
+    label: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val contentColor = if (enabled) Ink else Muted.copy(alpha = 0.45f)
+    Column(
+        modifier = modifier
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        LucideIcon(icon, Modifier.size(19.dp), color = contentColor)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            label,
+            color = contentColor,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+            textAlign = TextAlign.Center
+        )
     }
 }
 
@@ -5357,6 +5474,9 @@ private fun ZoomablePhotoPage(
 
     Box(
         Modifier.fillMaxSize()
+            // 핀치 줌으로 키운 사진이 이 페이지(화면 한 장) 밖으로 새지 않게 자른다.
+            // 페이지마다 자르므로 확대한 사진이 옆 장이나 상단 바 위로 그려지지 않는다.
+            .clipToBounds()
             .pointerInput(photo.uri) {
                 detectTapGestures(
                     onTap = { onTap() },
@@ -5525,7 +5645,6 @@ private fun AlbumPhotoViewer(
     photos: List<PhotoEntry>,
     initialIndex: Int,
     albumName: String,
-    onClose: () -> Unit,
     onAlbumEmpty: () -> Unit,
     onEdit: (PhotoEntry) -> Unit,
     onDelete: (PhotoEntry) -> Unit
@@ -5570,12 +5689,10 @@ private fun AlbumPhotoViewer(
         zoomed = false
         zoomResetSignal++
     }
-    // 뒤로가기는 확대 여부와 상관없이 한 번에 개별 사진 목록(albumPhotos)으로 돌아간다.
-    // (이전에는 확대 중일 때 첫 입력을 확대 해제에만 쓰고 두 번째 입력에서야 닫혀,
-    //  뒤로가기가 한 번은 먹히지 않는 것처럼 느껴졌다.)
-    BackHandler(enabled = true) {
-        onClose()
-    }
+    // 뒤로가기는 이 뷰어가 아니라 바깥 화면(MainActivity)의 BackHandler 한 곳에서 받는다.
+    // (뷰어가 자기 BackHandler를 함께 등록하면 콜백 우선순위가 바뀌어 한 번이 먹히지 않는다.)
+    // 뷰어가 떠 있는 동안의 뒤로가기는 `albumBackStep(showAlbumPhotoViewer = true, …)`이
+    // CLOSE_VIEWER로 정해 `showAlbumPhotoViewer = false`로 이어진다(앨범 사진 목록으로 복귀).
 
     Surface(color = CanvasColor, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -5614,7 +5731,9 @@ private fun AlbumPhotoViewer(
             HorizontalPager(
                 state = pagerState,
                 // 확대 중에는 페이지 넘김을 막아 두 손가락/한 손가락 이동이 사진 이동으로 쓰이게 한다.
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                // clipToBounds: 확대한 사진이 이 영역(상단 바 아래) 밖으로 나가 상단 바의
+                // 재편집·삭제 아이콘과 사진 순서(1 / N)를 가리지 않게 한다.
+                modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),
                 userScrollEnabled = !zoomed
             ) { page ->
                 val photo = photos.getOrNull(page)

@@ -5570,13 +5570,11 @@ private fun AlbumPhotoViewer(
         zoomed = false
         zoomResetSignal++
     }
+    // 뒤로가기는 확대 여부와 상관없이 한 번에 개별 사진 목록(albumPhotos)으로 돌아간다.
+    // (이전에는 확대 중일 때 첫 입력을 확대 해제에만 쓰고 두 번째 입력에서야 닫혀,
+    //  뒤로가기가 한 번은 먹히지 않는 것처럼 느껴졌다.)
     BackHandler(enabled = true) {
-        if (zoomed) {
-            zoomed = false
-            zoomResetSignal++
-        } else {
-            onClose()
-        }
+        onClose()
     }
 
     Surface(color = CanvasColor, modifier = Modifier.fillMaxSize()) {

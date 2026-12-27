@@ -229,6 +229,41 @@ internal val LUCIDE_SVG_PATHS: Map<String, List<String>> = mapOf(
         "m9.5 17 5-5",
         "m9.5 12 5 5"
     ),
+    // share-2: 선택한 사진 공유. 공식 Lucide 원문
+    // <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
+    // <line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/>
+    // circle은 위 변환 규칙(circle → path), line은 path로 옮겼다.
+    "share-2" to listOf(
+        "M18 2a3 3 0 1 0 0 6a3 3 0 1 0 0-6Z",
+        "M6 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6Z",
+        "M18 16a3 3 0 1 0 0 6a3 3 0 1 0 0-6Z",
+        "m8.59 13.51 6.83 3.98",
+        "m15.41 6.51-6.82 3.98"
+    ),
+    // heart: 즐겨찾기 빈 하트. 공식 Lucide 원문 그대로
+    "heart" to listOf(
+        "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"
+    ),
+    // heart-filled: 즐겨찾기 채워진 하트. heart와 같은 도형을 채워 그린다(filledIcons).
+    "heart-filled" to listOf(
+        "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"
+    ),
+    // tag-cog: 앨범 이름 변경 메뉴 아이콘. 사용자가 준 공식 Lucide SVG 원문 그대로
+    // <circle cx="17.998" cy="12.996" r="3"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>
+    // circle 두 개는 위 변환 규칙(circle → path)대로 옮겼다.
+    "tag-cog" to listOf(
+        "m15.226 11.848-.923-.383",
+        "m15.226 14.144-.923.383",
+        "m15.5 5.5-2.914-2.914A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l.79-.79",
+        "m16.468 9.301.382.923",
+        "m16.85 15.768-.383.924",
+        "m19.146 10.224.383-.923",
+        "m19.528 16.692-.382-.924",
+        "m20.771 11.848.924-.383",
+        "m20.771 14.144.924.383",
+        "M17.998 9.996a3 3 0 1 0 0 6a3 3 0 1 0 0-6Z",
+        "M7.5 7a.5 .5 0 1 0 0 1a.5 .5 0 1 0 0-1Z"
+    ),
     // image-off: 원본이 사라진 재편집을 알리는 상단 아이콘. 장미선 님이 준 공식 Lucide SVG 원문
     // <line x1="2" x2="22" y1="2" y2="22"/><path d="M10.41 10.41a2 2 0 1 1-2.83-2.83"/>
     // <line x1="13.5" x2="6" y1="13.5" y2="21"/><line x1="18" x2="21" y1="12" y2="15"/>
@@ -246,6 +281,9 @@ internal val LUCIDE_SVG_PATHS: Map<String, List<String>> = mapOf(
 )
 
 object LucideIcons {
+    // 경로를 선 대신 채워 그리는 아이콘(둘레선도 같은 색으로 둔다).
+    private val filledIcons = setOf("heart-filled")
+
     // 화면에서 부르는 이름 → 공식 Lucide 이름.
     // 편집도구의 "rotate"(회전)는 공식 rotate-ccw 원문을 그대로 쓴다.
     private val aliases = mapOf("rotate" to "rotate-ccw")
@@ -278,10 +316,11 @@ object LucideIcons {
             viewportWidth = 24f,
             viewportHeight = 24f
         )
+        val fill = if (name in filledIcons) SolidColor(Color.Black) else SolidColor(Color.Transparent)
         paths.forEach { data ->
             builder.addPath(
                 pathData = PathParser().parsePathString(data).toNodes(),
-                fill = SolidColor(Color.Transparent),
+                fill = fill,
                 stroke = SolidColor(Color.Black),
                 strokeLineWidth = strokeWidth,
                 strokeLineCap = StrokeCap.Round,

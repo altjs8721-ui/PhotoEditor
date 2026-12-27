@@ -5,6 +5,7 @@ import com.photoeditor.app.data.MIME_JPEG
 import com.photoeditor.app.data.MIME_PNG
 import com.photoeditor.app.data.MIME_WEBP
 import com.photoeditor.app.data.editFileExtension
+import com.photoeditor.app.data.nextReeditAlbumName
 import com.photoeditor.app.data.planReeditLoad
 import com.photoeditor.app.data.reeditOutputMime
 import org.junit.Assert.assertEquals
@@ -193,5 +194,24 @@ class ReeditTest {
         assertEquals(384, ThumbnailCacheKeys.bucketFor(257))
         assertEquals(1024, ThumbnailCacheKeys.bucketFor(5000))
         assertEquals(ThumbnailCacheKeys.DEFAULT_BUCKET, ThumbnailCacheKeys.bucketFor(0))
+    }
+
+    // ---- 재편집 [새 앨범] 기본 이름 ----
+
+    @Test
+    fun reeditNewAlbumPrefillIsExistingAlbumNameWithUnderscoreOne() {
+        // 기존 앨범 이름 입력 칸의 프리필: <기존 앨범명>_1
+        assertEquals("20261205_1", nextReeditAlbumName("20261205", emptySet()))
+    }
+
+    @Test
+    fun reeditNewAlbumPrefillSkipsExistingSuffixes() {
+        assertEquals("20261205_2", nextReeditAlbumName("20261205", setOf("20261205_1")))
+        assertEquals(
+            "20261205_4",
+            nextReeditAlbumName("20261205", setOf("20261205_1", "20261205_2", "20261205_3", "다른앨범"))
+        )
+        // 기존 앨범 이름 자체는 있어도 _1부터 센다(새 앨범이라 이름이 겹치지 않는다).
+        assertEquals("부산_1", nextReeditAlbumName("부산", setOf("부산")))
     }
 }

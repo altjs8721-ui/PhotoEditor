@@ -257,4 +257,38 @@ class LucideIconsTest {
         assertEquals(10, LUCIDE_SVG_PATHS.getValue("calendar-days").size)
         assertEquals(8, LUCIDE_SVG_PATHS.getValue("expand").size)
     }
+
+    @Test
+    fun selectionBarShareHeartAndTagCogIconsAreRegistered() {
+        // 공유(share-2), 즐겨찾기 하트(heart·heart-filled), 이름 변경(tag-cog)
+        assertTrue(LucideIcons.has("share-2"))
+        assertTrue(LucideIcons.has("heart"))
+        assertTrue(LucideIcons.has("heart-filled"))
+        assertTrue(LucideIcons.has("tag-cog"))
+        assertEquals(5, LUCIDE_SVG_PATHS.getValue("share-2").size)
+        assertEquals(1, LUCIDE_SVG_PATHS.getValue("heart").size)
+        assertEquals(LUCIDE_SVG_PATHS.getValue("heart"), LUCIDE_SVG_PATHS.getValue("heart-filled"))
+    }
+
+    @Test
+    fun tagCogKeepsTheGivenSvgPathsVerbatim() {
+        // 사용자가 준 Lucide tag-cog SVG의 path 원문 그대로(원 두 개는 circle → path 규칙으로 옮김)
+        assertEquals(
+            listOf(
+                "m15.226 11.848-.923-.383",
+                "m15.226 14.144-.923.383",
+                "m15.5 5.5-2.914-2.914A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l.79-.79",
+                "m16.468 9.301.382.923",
+                "m16.85 15.768-.383.924",
+                "m19.146 10.224.383-.923",
+                "m19.528 16.692-.382-.924",
+                "m20.771 11.848.924-.383",
+                "m20.771 14.144.924.383",
+                "M17.998 9.996a3 3 0 1 0 0 6a3 3 0 1 0 0-6Z",
+                "M7.5 7a.5 .5 0 1 0 0 1a.5 .5 0 1 0 0-1Z"
+            ),
+            LUCIDE_SVG_PATHS.getValue("tag-cog")
+        )
+        assertEquals(11, LucideIcons.get("tag-cog")!!.root.size)
+    }
 }

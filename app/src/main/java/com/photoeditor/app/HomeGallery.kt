@@ -66,6 +66,30 @@ internal fun <T> homeGalleryRows(
     return photos.take(maxItems).chunked(columns)
 }
 
+/**
+ * 홈 화면 `편집한 사진`·`용량 조절` 카드의 앨범 미리보기 배치.
+ *
+ * - 앨범 1개: 1칸을 꽉 채운다(빈 회색 칸을 남기지 않는다).
+ * - 앨범 2개: 두 칸으로 나눈다.
+ * - 앨범 3개 이상: 큰 칸 하나 + 오른쪽 두 칸 콜라주.
+ */
+internal enum class HomeAlbumPreviewLayout {
+    NONE,
+    SINGLE,
+    PAIR,
+    COLLAGE
+}
+
+internal fun homeAlbumPreviewLayout(albumCount: Int): HomeAlbumPreviewLayout = when {
+    albumCount <= 0 -> HomeAlbumPreviewLayout.NONE
+    albumCount == 1 -> HomeAlbumPreviewLayout.SINGLE
+    albumCount == 2 -> HomeAlbumPreviewLayout.PAIR
+    else -> HomeAlbumPreviewLayout.COLLAGE
+}
+
+/** 홈 카드에 보여줄 최대 앨범 미리보기 수. */
+internal const val HOME_ALBUM_PREVIEW_MAX = 3
+
 // --- 홈 화면 전체 세로 배분 ---
 
 /** 홈 카드 안쪽 여백(dp) — 앱 전체 카드 여백([CARD_PADDING_DP] 12dp)과 같다. */

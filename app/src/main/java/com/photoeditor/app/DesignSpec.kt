@@ -74,6 +74,25 @@ internal const val TRASH_PRIMARY_UNDERLINE_DP = 2f
 internal const val TRASH_PRIMARY_DIVIDER_DP = 0.5f
 
 /**
+ * 하단 선택 바(SlimSelectionBar) 공통 규격 — 시안 v3.
+ *
+ * 불투명 배경 위에 단일 흰 카드 + 세로 구분선 + 세로형 버튼(아이콘 위·글자 아래).
+ * 높이 64dp, 곡률 12dp. 휴지통은 한 카드 안에서 복원 넓게 · 영구 삭제 좁게 나눈다.
+ */
+
+/** 하단 선택 바 흰 카드 높이(dp). */
+internal const val SELECTION_BAR_HEIGHT_DP = 64f
+
+/** 하단 선택 바 흰 카드 모서리 곡률(dp). */
+internal const val SELECTION_BAR_CORNER_DP = 12f
+
+/** 휴지통 선택 바에서 복원 버튼의 폭 비중(넓게). */
+internal const val SELECTION_BAR_RESTORE_WEIGHT = 5.4f
+
+/** 휴지통 선택 바에서 영구 삭제 버튼의 폭 비중(좁게). */
+internal const val SELECTION_BAR_DELETE_WEIGHT = 1.25f
+
+/**
  * 앱 글꼴: 나눔바른고딕 (NAVER, SIL Open Font License).
  *
  * `res/font`에 넣은 NanumBarunGothic 원본 TTF(Regular/Bold)를 그대로 쓴다.

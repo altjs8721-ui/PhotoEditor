@@ -28,7 +28,7 @@ package com.photoeditor.app
  * `앨범 합치기`는 고른 앨범 두 개 이상을 새 이름의 앨범 하나로 모은다(예전 이름 `병합`).
  */
 internal enum class AlbumOverflowAction(val icon: String, val label: String) {
-    RENAME("pencil-line", "이름 변경"),
+    RENAME("tag-cog", "이름 변경"),
     DELETE("trash", "앨범 삭제")
 }
 
@@ -68,4 +68,48 @@ internal fun isAlbumActionEnabled(action: AlbumAction, selectedCount: Int): Bool
         AlbumAction.CLEANUP_ORIGINALS,
         AlbumAction.REEDIT,
         AlbumAction.RESIZE -> selectedCount > 0
+    }
+
+/**
+ * 앨범 사진 목록(albumPhotos)을 다중 선택했을 때 하단 선택 바의 버튼.
+ * 편집 앨범 사진 목록은 [EDIT_ALBUM_PHOTO_ACTIONS], 용량 조절 사진 목록은 [UPLOAD_ALBUM_PHOTO_ACTIONS] 순서다.
+ */
+internal enum class AlbumPhotoAction(val icon: String, val label: String) {
+    REEDIT("crop", "재편집"),
+    RESIZE("expand", "용량 조절"),
+    FAVORITE("heart", "즐겨찾기"),
+    SHARE("share-2", "공유")
+}
+
+/** 편집한 사진(사진 목록) 선택 바 순서: [재편집 | 용량 조절 | 즐겨찾기 | 공유]. */
+internal val EDIT_ALBUM_PHOTO_ACTIONS: List<AlbumPhotoAction> = listOf(
+    AlbumPhotoAction.REEDIT,
+    AlbumPhotoAction.RESIZE,
+    AlbumPhotoAction.FAVORITE,
+    AlbumPhotoAction.SHARE
+)
+
+/** 용량 조절(사진 목록) 선택 바 순서: [재편집 | 공유]. */
+internal val UPLOAD_ALBUM_PHOTO_ACTIONS: List<AlbumPhotoAction> = listOf(
+    AlbumPhotoAction.REEDIT,
+    AlbumPhotoAction.SHARE
+)
+
+/** 용량 조절 앨범 목록(uploadAlbums) 하단 선택 바의 버튼. */
+internal enum class UploadAlbumAction(val icon: String, val label: String) {
+    MERGE("merge", "앨범 합치기"),
+    RESIZE("expand", "용량 조절")
+}
+
+/** 용량 조절 앨범 목록 선택 바 순서: [앨범 합치기 | 용량 조절]. */
+internal val UPLOAD_ALBUM_ACTION_BAR_ORDER: List<UploadAlbumAction> = listOf(
+    UploadAlbumAction.MERGE,
+    UploadAlbumAction.RESIZE
+)
+
+/** 용량 조절 앨범 목록에서 버튼을 켤지 정한다. 앨범 합치기만 2개 이상이 필요하다. */
+internal fun isUploadAlbumActionEnabled(action: UploadAlbumAction, selectedCount: Int): Boolean =
+    when (action) {
+        UploadAlbumAction.MERGE -> selectedCount >= 2
+        UploadAlbumAction.RESIZE -> selectedCount > 0
     }

@@ -3,6 +3,7 @@ package com.photoeditor.app
 import android.Manifest
 import android.location.Geocoder
 import android.app.Activity
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -26,6 +27,7 @@ import com.photoeditor.app.data.PhotoStatus
 import com.photoeditor.app.data.ReeditLoadPlan
 import com.photoeditor.app.data.deleteEmptyAlbumFolders
 import com.photoeditor.app.data.editFileExtension
+import com.photoeditor.app.data.nextReeditAlbumName
 import com.photoeditor.app.data.originalCleanupAlbumLabel
 import com.photoeditor.app.data.originalCleanupSuccessMessage
 import com.photoeditor.app.data.planCleanupCandidates
@@ -993,6 +995,26 @@ private fun PhotoEditorApp() {
     val photos = remember { mutableStateListOf<PhotoEntry>() }
     val selected = remember { mutableStateListOf<Uri>() }
     val galleryPrefs = remember(context) { context.getSharedPreferences("gallery_visibility", android.content.Context.MODE_PRIVATE) }
+    // 사진 즐겨찾기(하트). 앱을 껐다 켜도 유지되게 SharedPreferences에 바로 남긴다.
+    val favoriteStore = remember(context) {
+        FavoritePhotoStore(
+            SharedPrefsFavoriteStorage(
+                context.getSharedPreferences(FAVORITES_PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            )
+        )
+    }
+    var favoriteUris by remember { mutableStateOf(favoriteStore.uris()) }
+    fun updateFavorites(next: Set<String>) {
+        if (next == favoriteUris) return
+        favoriteUris = next
+        favoriteStore.save(next)
+    }
+    fun toggleFavoritePhotos(uris: List<Uri>) {
+        updateFavorites(toggleFavorites(favoriteUris, uris.map { it.toString() }))
+    }
+    fun toggleSingleFavorite(photo: PhotoEntry) {
+        updateFavorites(toggleFavorites(favoriteUris, listOf(photo.uri.toString())))
+    }
     var visibleFolders by remember { mutableStateOf(galleryPrefs.getStringSet("visible_folders", emptySet()).orEmpty().toSet()) }
     var visibleFoldersInitialized by remember { mutableStateOf(galleryPrefs.getBoolean("visible_folders_initialized", false)) }
     fun toggleVisibleFolder(path: String) {
@@ -1097,6 +1119,11 @@ private fun PhotoEditorApp() {
     var mergeAlbumLocationHint by remember { mutableStateOf("위치 확인 중...") }
     var mergeInProgress by remember { mutableStateOf(false) }
     var showDeleteAlbumDialog by remember { mutableStateOf(false) }
+    // 앨범 사진 목록(albumPhotos) 우상단 ⋮ [삭제]에서 띄우는 확인 팝업.
+    var showDeleteSelectedPhotosDialog by remember { mutableStateOf(false) }
+    // 재편집 [새 앨범] 이름 입력 팝업의 날짜·위치 추천 칩(기존 새 앨범 팝업과 같은 형식).
+    var reeditAlbumDateLabel by remember { mutableStateOf("") }
+    var reeditAlbumLocationLabel by remember { mutableStateOf("위치 정보 없음") }
     // 편집 앨범 상단 ⋮ 더보기 메뉴 팝업
     var showAlbumOverflowMenu by remember { mutableStateOf(false) }
     // 앨범 사진 목록(albumPhotos) 상단 ⋮ 더보기 메뉴 팝업. 하단에서 걷어낸 [삭제]가 여기로 올라왔다.
@@ -1353,12 +1380,21 @@ private fun PhotoEditorApp() {
             return
         }
         scope.launch {
-            val base = "${Environment.DIRECTORY_PICTURES}/PhotoEditor/"
+            val uploadBase = "${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/"
+            val editBase = "${Environment.DIRECTORY_PICTURES}/PhotoEditor/"
+            // 용량 조절 앨범은 Upload/ 안에서만 이름을 바꾸고, 편집 앨범은 Upload 바깥에서만 바꾼다.
+            val isUploadAlbum = album.relativePath.startsWith(uploadBase)
+            val base = if (isUploadAlbum) uploadBase else editBase
+            val sameGroup: (String) -> Boolean = if (isUploadAlbum) {
+                { path -> path.startsWith(uploadBase) }
+            } else {
+                { path -> path.startsWith(editBase) && !path.startsWith(uploadBase) }
+            }
             val targetName = run {
                 val existingNames = photos
-                    .filter { it.relativePath.startsWith(base) && it.relativePath != album.relativePath }
+                    .filter { sameGroup(it.relativePath) && it.relativePath != album.relativePath }
                     .map { it.relativePath.trimEnd('/').substringAfterLast('/') }
-                    .toSet() + deletedAlbumPaths.filter { it.startsWith(base) && it != album.relativePath }
+                    .toSet() + deletedAlbumPaths.filter { sameGroup(it) && it != album.relativePath }
                     .map { it.trimEnd('/').substringAfterLast('/') }
                 var candidate = safeName
                 var suffix = 2
@@ -1671,6 +1707,36 @@ private fun PhotoEditorApp() {
             infoMessage = resizeCopyMessage(
                 copyPhotoBundlesToResize(listOf(albumName to entries))
             )
+        }
+    }
+
+    /**
+     * 앨범 사진 목록에서 고른 사진을 고른 순서(1 → 2 → … → N) 그대로 다른 앱으로 공유한다.
+     * 1장이면 ACTION_SEND, 2장 이상이면 ACTION_SEND_MULTIPLE이며 읽기 권한을 넘긴다.
+     */
+    fun shareAlbumPhotos(album: PhotoAlbum?, selectedUris: List<Uri>) {
+        val available = album?.photos?.map { it.uri.toString() }.orEmpty()
+        val uris = orderedShareUris(selectedUris.map { it.toString() }, available).map { Uri.parse(it) }
+        if (uris.isEmpty()) return
+        val multiple = uris.size >= 2
+        val shareIntent = Intent(if (multiple) Intent.ACTION_SEND_MULTIPLE else Intent.ACTION_SEND).apply {
+            type = SHARE_MIME_IMAGE
+            if (multiple) {
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+            } else {
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+            }
+            val clip = ClipData.newUri(context.contentResolver, "photos", uris.first())
+            uris.drop(1).forEach { uri -> clip.addItem(ClipData.Item(uri)) }
+            clipData = clip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            context.startActivity(
+                Intent.createChooser(shareIntent, null).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            )
+        }.onFailure {
+            infoMessage = "공유할 앱을 찾을 수 없습니다."
         }
     }
 
@@ -2097,7 +2163,9 @@ private fun PhotoEditorApp() {
                 pendingPermanentDeleteUris = emptyList()
                 selectedTrashUris.clear()
                 // 영구 삭제가 끝났으니 이력은 행을 지우지 않고 DELETED로 남긴다(추적용).
+                // 영구 삭제된 사진의 즐겨찾기 키도 함께 정리한다.
                 if (permanentDeleteTargetUris.isNotEmpty()) {
+                    updateFavorites(favoriteUris - permanentDeleteTargetUris.toSet())
                     scope.launch {
                         withContext(Dispatchers.IO) {
                             EditHistoryStore.updateStatus(
@@ -2369,12 +2437,23 @@ private fun PhotoEditorApp() {
         if (screen != "albumPhotos") {
             albumSelectedUris.clear()
             showAlbumPhotoOverflowMenu = false
+            showDeleteSelectedPhotosDialog = false
         }
         previousScreen = screen
     }
 
     LaunchedEffect(screen, hasAllFilesAccess, hasFullGalleryAccess) {
         if (screen == "trash" && hasAllFilesAccess && hasFullGalleryAccess) refreshTrash()
+    }
+
+    // 재편집 [새 앨범] 이름 입력 팝업의 날짜·위치 추천을 지금 열린 편집본 기준으로 준비한다.
+    LaunchedEffect(editorReeditMode, editorQueue, editorIndex) {
+        val current = editorQueue.getOrNull(editorIndex)
+        if (editorReeditMode && current != null) {
+            val entry = photos.firstOrNull { it.uri == current.uri } ?: current
+            reeditAlbumDateLabel = resolveAlbumDateInfo(listOf(entry)).second
+            reeditAlbumLocationLabel = resolveAlbumLocation(listOf(entry))
+        }
     }
 
     val inEditor = editorQueue.isNotEmpty() && editorIndex in editorQueue.indices
@@ -2431,6 +2510,9 @@ private fun PhotoEditorApp() {
         // 뒤로가기 처리는 이 한 곳에서만 한다. 크게 보기(뷰어)는 자기 BackHandler를 두지 않으므로,
         // 두 콜백의 등록 순서에 따라 한 번이 먹히지 않는 일이 생기지 않는다.
         // 뷰어가 떠 있으면 확대 여부·상단 바 표시·사진 선택과 상관없이 언제나 뷰어만 닫는다.
+        // 실기기 재확인용 진단 로그(한 줄): 뒤로가기 한 번이 어떤 상태로 들어오는지 logcat에서 본다.
+        // `adb logcat -s PhotoEditorBack`
+        android.util.Log.d("PhotoEditorBack", "back: viewer=$showAlbumPhotoViewer screen=$screen selected=${albumSelectedUris.size}")
         when (albumBackStep(showAlbumPhotoViewer, hasSelection = hasScreenSelection())) {
             AlbumBackStep.CLOSE_VIEWER -> {
                 showAlbumPhotoViewer = false
@@ -2464,12 +2546,25 @@ private fun PhotoEditorApp() {
             currentIndex = editorIndex + 1,
             totalCount = editorQueue.size,
             reedit = editorReeditMode,
+            reeditNewAlbumPrefill = nextReeditAlbumName(
+                albumFolderNameOf(editorQueue[editorIndex].relativePath),
+                (photos.map { albumFolderNameOf(it.relativePath) } + deletedAlbumPaths.map { albumFolderNameOf(it) }).toSet()
+            ),
+            reeditAlbumDateLabel = reeditAlbumDateLabel,
+            reeditAlbumLocationLabel = reeditAlbumLocationLabel,
+            onToggleAlbumNameToken = { value, token -> toggleAlbumNameToken(value, token) },
+            onReeditNewAlbumPath = { name -> uniqueAlbumPath(name) },
             onSkip = { advanceEditorQueue() },
             onDelete = {
                 requestMoveToTrash(listOf(editorQueue[editorIndex].uri), advanceEditor = true)
             },
             batchAlbumPath = activeEditAlbumPath,
-            onSaved = { savedAlbumPath ->
+            onSaved = { savedAlbumPath, savedUri, replacedFromUri ->
+                // 재편집 [기존 앨범] 저장으로 편집본 URI가 바뀌면 즐겨찾기 하트도 새 URI로 옮긴다.
+                // [새 앨범] 저장과 새 편집은 이전 편집본이 그대로 남으므로 옮기지 않는다.
+                if (replacedFromUri != null) {
+                    updateFavorites(remapFavoriteUri(favoriteUris, replacedFromUri.toString(), savedUri.toString()))
+                }
                 // 재편집은 기존 편집본을 제자리에서 교체했을 뿐이라, 배치 앨범 경로를 새로 잡지 않는다.
                 if (!editorReeditMode && activeEditAlbumPath == null) activeEditAlbumPath = savedAlbumPath
                 // Refresh MediaStore after each successful save so the new edit appears immediately.
@@ -2581,80 +2676,70 @@ private fun PhotoEditorApp() {
             },
             bottomBar = {
                 AnimatedVisibility(visible = screen == "gallery" && selected.isNotEmpty()) {
-                    // B안: 불투명 흰색 2단 슬림 바. [해제]는 두지 않고 뒤로가기로 선택을 푼다.
+                    // 시안 v3: 불투명 배경 + 단일 흰 카드 + 세로형 버튼. [해제]는 두지 않고 뒤로가기로 선택을 푼다.
                     SlimSelectionBar(
                         badgeText = "${selected.size}개 선택됨",
-                        modifier = Modifier.fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding()
                     ) {
                         SlimBarButton(
                             "plus",
                             "새 편집 앨범 만들기",
                             enabled = selected.isNotEmpty(),
-                            filled = true,
                             modifier = Modifier.weight(1f)
                         ) { startEditingSelectedPhotos() }
                     }
                 }
                 AnimatedVisibility(visible = screen == "albumPhotos" && albumSelectedUris.isNotEmpty()) {
-                    // 앨범 상세의 다중 선택 바. [재편집]은 고른 사진들을 순서대로 편집기에 올리고,
-                    // 편집 앨범(편집본)에서는 고른 사진만 현재 앨범 이름으로 용량 조절 앨범에 복사하는
-                    // [용량 조절]을 옆에 둔다. [삭제]는 되돌리기 어려운 동작이라 이 바에서 걷어내고
-                    // 상단 ⋮ 메뉴로 올렸다(선택이 있을 때만 켜진다).
+                    // 앨범 상세의 다중 선택 바.
+                    // 편집 앨범 사진 목록: [재편집 | 용량 조절 | 즐겨찾기 | 공유]
+                    // 용량 조절 사진 목록: [재편집 | 공유]
+                    // [삭제]는 되돌리기 어려운 동작이라 상단 ⋮ 메뉴에 둔다.
                     val albumForBar = activeAlbum
-                    val canCopyToResize = isReeditAlbumPath(albumForBar?.relativePath)
+                    val editAlbum = isReeditAlbumPath(albumForBar?.relativePath)
+                    val actions = if (editAlbum) EDIT_ALBUM_PHOTO_ACTIONS else UPLOAD_ALBUM_PHOTO_ACTIONS
                     SlimSelectionBar(
                         badgeText = "${albumSelectedUris.size}개 선택됨",
-                        modifier = Modifier.fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding()
                     ) {
-                        SlimBarButton(
-                            "crop",
-                            "재편집",
-                            enabled = albumForBar != null,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            val queue = albumForBar?.photos?.filter { it.uri in albumSelectedUris }.orEmpty()
-                            if (queue.isNotEmpty()) {
-                                albumSelectedUris.clear()
-                                // 편집 앨범의 편집본을 고른 편집은 재편집(제자리 교체)이다.
-                                editorReeditMode = isReeditAlbumPath(albumForBar?.relativePath)
-                                editorQueue = queue
-                                editorIndex = 0
-                                activeEditAlbumPath = if (editorReeditMode) null else albumForBar?.relativePath
-                            }
-                        }
-                        if (canCopyToResize) {
-                            Box(Modifier.width(1.dp).height(18.dp).background(LineWarm))
+                        actions.forEachIndexed { index, action ->
+                            if (index > 0) SlimBarDivider()
                             SlimBarButton(
-                                "expand",
-                                "용량 조절",
+                                action.icon,
+                                action.label,
                                 enabled = albumForBar != null,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                copySelectedAlbumPhotosToResize(
-                                    albumForBar,
-                                    albumSelectedUris.toList()
-                                )
+                                when (action) {
+                                    AlbumPhotoAction.REEDIT -> {
+                                        val queue = albumForBar?.photos?.filter { it.uri in albumSelectedUris }.orEmpty()
+                                        if (queue.isNotEmpty()) {
+                                            albumSelectedUris.clear()
+                                            // 편집 앨범의 편집본을 고른 편집은 재편집(제자리 교체)이다.
+                                            editorReeditMode = editAlbum
+                                            editorQueue = queue
+                                            editorIndex = 0
+                                            activeEditAlbumPath = if (editorReeditMode) null else albumForBar?.relativePath
+                                        }
+                                    }
+                                    AlbumPhotoAction.RESIZE -> copySelectedAlbumPhotosToResize(albumForBar, albumSelectedUris.toList())
+                                    AlbumPhotoAction.FAVORITE -> toggleFavoritePhotos(albumSelectedUris.toList())
+                                    AlbumPhotoAction.SHARE -> shareAlbumPhotos(albumForBar, albumSelectedUris.toList())
+                                }
                             }
                         }
                     }
                 }
                 AnimatedVisibility(visible = screen == "editAlbums" && albumManagementMode) {
-                    // 편집한 앨범(editAlbums)을 길게 눌러 고른 동안의 하단 선택 바.
-                    // 아이콘·제목을 위아래로 쌓은 네 칸을 같은 폭으로 놓아 좁은 화면에서도
-                    // 글자가 잘리거나 서로 겹치지 않게 한다(네 칸 모두 손가락이 닿는 높이 52dp 이상).
+                    // 편집한 앨범(editAlbums)을 길게 눌러 고른 동안의 하단 선택 바:
+                    // [원본 정리 | 재편집 | 용량 조절 | 앨범 합치기] 네 칸을 같은 폭으로 놓는다.
                     // 앨범 삭제·이름 변경은 되돌리기 어려운 앨범 자체 동작이라 상단 ⋮ 에만 둔다.
                     SlimSelectionBar(
                         badgeText = "${selectedAlbumPaths.size}개 선택됨",
-                        modifier = Modifier.fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding()
                     ) {
-                        ALBUM_ACTION_BAR_ORDER.forEach { action ->
-                            AlbumActionButton(
+                        ALBUM_ACTION_BAR_ORDER.forEachIndexed { index, action ->
+                            if (index > 0) SlimBarDivider()
+                            SlimBarButton(
                                 icon = action.icon,
                                 label = action.label,
                                 enabled = isAlbumActionEnabled(action, selectedAlbumPaths.size),
@@ -2671,33 +2756,30 @@ private fun PhotoEditorApp() {
                     }
                 }
                 AnimatedVisibility(visible = screen == "uploadAlbums" && albumManagementMode) {
-                    // 용량 조절 앨범(uploadAlbums)의 선택 바는 [앨범 합치기 | 용량 조절] 두 버튼을 둔다.
-                    // (이름 변경은 편집 앨범 전용이라 여기 두지 않는다. 용량 조절 앨범은 복사본이라 이름을 바꾸지 않는다.)
+                    // 용량 조절 앨범(uploadAlbums)의 선택 바: [앨범 합치기 | 용량 조절].
+                    // 앨범 삭제·이름 변경은 편집 앨범과 같이 상단 ⋮ 메뉴에 둔다.
                     val selectedUploadAlbums = uploadAlbums.filter { it.relativePath in selectedAlbumPaths }
                     SlimSelectionBar(
                         badgeText = if (selectedAlbumPaths.size == 1) {
                             val album = selectedUploadAlbums.firstOrNull()
                             "${selectedAlbumPaths.size}개 선택됨 · ${album?.photos?.size ?: 0}장 ${formatBytes(album?.photos?.sumOf { it.sizeBytes } ?: 0L)}"
                         } else "${selectedAlbumPaths.size}개 선택됨",
-                        modifier = Modifier.fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        destructiveLabel = "삭제",
-                        destructiveIcon = "trash",
-                        destructiveEnabled = selectedAlbumPaths.isNotEmpty(),
-                        onDestructive = { showDeleteAlbumDialog = true }
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding()
                     ) {
-                        SlimBarButton(
-                            "merge",
-                            "앨범 합치기",
-                            enabled = selectedAlbumPaths.size >= 2
-                        ) { openMergeAlbumsDialog() }
-                        Box(Modifier.width(1.dp).height(18.dp).background(LineWarm))
-                        SlimBarButton(
-                            "scaling",
-                            "용량 조절",
-                            enabled = selectedAlbumPaths.isNotEmpty()
-                        ) { openResizeDialog(selectedAlbumPaths.toList()) }
+                        UPLOAD_ALBUM_ACTION_BAR_ORDER.forEachIndexed { index, action ->
+                            if (index > 0) SlimBarDivider()
+                            SlimBarButton(
+                                icon = action.icon,
+                                label = action.label,
+                                enabled = isUploadAlbumActionEnabled(action, selectedAlbumPaths.size),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                when (action) {
+                                    UploadAlbumAction.MERGE -> openMergeAlbumsDialog()
+                                    UploadAlbumAction.RESIZE -> openResizeDialog(selectedAlbumPaths.toList())
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2755,7 +2837,10 @@ private fun PhotoEditorApp() {
                             )
                         }
                     }
-                    if (screen == "editAlbums") {
+                    if (screen == "editAlbums" || screen == "uploadAlbums") {
+                        // 편집한 사진·용량 조절 앨범 목록 모두 우상단 ⋮ 메뉴로 앨범 자체를 다룬다
+                        // ([이름 변경](tag-cog) · [앨범 삭제]). 용량 조절 앨범은 예전에 하단 바 끝에
+                        // 있던 분리된 [삭제]를 없애고 이 메뉴로 옮겼다.
                         Spacer(Modifier.weight(1f))
                         Box {
                             Box(
@@ -2947,14 +3032,15 @@ private fun PhotoEditorApp() {
                                                     homeGalleryCellDp(maxWidth.value, maxHeight.value)
                                                 ).dp
                                                 val rows = homeGalleryRows(galleryPhotos)
+                                                // 16장 미만(마지막 줄 포함)은 왼쪽 위부터 채운다(가운데 정렬하지 않는다).
                                                 Column(
                                                     modifier = Modifier.fillMaxWidth(),
-                                                    verticalArrangement = Arrangement.spacedBy(gap)
+                                                    verticalArrangement = Arrangement.spacedBy(gap, Alignment.Top)
                                                 ) {
                                                     rows.forEach { rowPhotos ->
                                                         Row(
                                                             modifier = Modifier.fillMaxWidth(),
-                                                            horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally)
+                                                            horizontalArrangement = Arrangement.spacedBy(gap, Alignment.Start)
                                                         ) {
                                                             rowPhotos.forEach { photo ->
                                                                 AlbumCoverImage(
@@ -3158,6 +3244,7 @@ private fun PhotoEditorApp() {
                                             plan = galleryPlan,
                                             bandState = galleryListState,
                                             selected = selected,
+                                            favoriteUris = favoriteUris,
                                             onPhotoTap = { index ->
                                                 val uri = visibleGalleryPhotos[index].uri
                                                 if (selected.contains(uri)) selected.remove(uri) else selected.add(uri)
@@ -3271,10 +3358,10 @@ private fun PhotoEditorApp() {
                                                 )
                                             }
                                             if (screen == "uploadAlbums") {
-                                                // 제목 바로 앞 scaling 아이콘: 압축 전에는 연한 회색, 압축을 마치면 진한 올리브색.
+                                                // 제목 바로 앞 expand 아이콘: 압축 전에는 연한 회색, 압축을 마치면 진한 올리브색.
                                                 Row(verticalAlignment = Alignment.Top) {
                                                     LucideIcon(
-                                                        "scaling",
+                                                        "expand",
                                                         Modifier.padding(top = 2.dp).size(15.dp),
                                                         color = if (resizeState.compressed) {
                                                             Accent
@@ -3389,7 +3476,8 @@ private fun PhotoEditorApp() {
                                                     enabled = deleteEnabled,
                                                     onClick = {
                                                         showAlbumPhotoOverflowMenu = false
-                                                        requestMoveToTrash(albumSelectedUris.toList())
+                                                        // 삭제 확인창(『N개의 사진을 삭제할까요?』)을 거쳐 휴지통으로 보낸다.
+                                                        if (albumSelectedUris.isNotEmpty()) showDeleteSelectedPhotosDialog = true
                                                     }
                                                 )
                                             }
@@ -3426,6 +3514,7 @@ private fun PhotoEditorApp() {
                                         plan = albumPlan,
                                         bandState = albumBandState,
                                         selected = albumSelectedUris,
+                                        favoriteUris = favoriteUris,
                                         onPhotoTap = { index ->
                                             val photo = album.photos[index]
                                             val number = albumSelectedUris.indexOf(photo.uri) + 1
@@ -3589,16 +3678,26 @@ private fun PhotoEditorApp() {
                                     }
                                 }
                                 if (albumSelection.isNotEmpty()) {
+                                    // 시안 v3 휴지통 바: 한 카드 안 [복원 넓게 | 영구 삭제 좁게], 영구 삭제는 빨간 아이콘·글자만.
                                     SlimSelectionBar(
                                         badgeText = "${albumSelection.size}개 선택됨",
                                         modifier = Modifier.align(Alignment.BottomCenter)
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        destructiveLabel = "영구 삭제",
-                                        destructiveIcon = "shredder",
-                                        onDestructive = { requestPermanentDelete(albumSelection.toList(), "${album.name} 앨범 선택") }
                                     ) {
-                                        SlimBarButton("rotate-ccw", "복원", accent = true, modifier = Modifier.weight(1f)) {
+                                        SlimBarButton(
+                                            "rotate-ccw",
+                                            "복원",
+                                            modifier = Modifier.weight(SELECTION_BAR_RESTORE_WEIGHT)
+                                        ) {
                                             requestRestore(albumSelection.toList())
+                                        }
+                                        SlimBarDivider()
+                                        SlimBarButton(
+                                            "trash",
+                                            "영구 삭제",
+                                            destructive = true,
+                                            modifier = Modifier.weight(SELECTION_BAR_DELETE_WEIGHT)
+                                        ) {
+                                            requestPermanentDelete(albumSelection.toList(), "${album.name} 앨범 선택")
                                         }
                                     }
                                 }
@@ -3636,6 +3735,8 @@ private fun PhotoEditorApp() {
                 photos = viewerAlbum.photos,
                 initialIndex = albumViewerStartIndex,
                 albumName = viewerAlbum.name,
+                favoriteUris = favoriteUris,
+                onToggleFavorite = { photo -> toggleSingleFavorite(photo) },
                 onAlbumEmpty = {
                     // 남은 사진이 없으면 앨범 상세 대신 앨범 목록으로 돌아간다.
                     showAlbumPhotoViewer = false
@@ -4004,6 +4105,23 @@ private fun PhotoEditorApp() {
                 )
             },
             confirmButton = {}
+        )
+    }
+
+    if (showDeleteSelectedPhotosDialog) {
+        // 편집 앨범·용량 조절 사진 목록에서 선택한 사진의 삭제 확인창.
+        // 문구는 "N개의 사진을 삭제할까요?"로 통일하고, 단순 닫기용 취소 버튼은 두지 않는다.
+        val selectedCount = albumSelectedUris.size
+        AlertDialog(
+            shape = RoundedCornerShape(CARD_CORNER_DP.dp),
+            onDismissRequest = { showDeleteSelectedPhotosDialog = false },
+            title = { Text("${selectedCount}개의 사진을 삭제할까요?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteSelectedPhotosDialog = false
+                    if (albumSelectedUris.isNotEmpty()) requestMoveToTrash(albumSelectedUris.toList())
+                }) { Text("삭제", color = Danger) }
+            }
         )
     }
 
@@ -4390,16 +4508,26 @@ private fun TrashScreenContent(
                 }
 
                 if (selectionMode) {
+                    // 시안 v3 휴지통 바: 한 카드 안 [복원 넓게 | 영구 삭제 좁게], 영구 삭제는 빨간 아이콘·글자만.
                     SlimSelectionBar(
                         badgeText = "${selectedUris.size}개 선택됨",
                         modifier = Modifier.align(Alignment.BottomCenter)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        destructiveLabel = "영구 삭제",
-                        destructiveIcon = "shredder",
-                        onDestructive = { onDeleteSelected(selectedUris.toList()) }
                     ) {
-                        SlimBarButton("rotate-ccw", "복원", accent = true, modifier = Modifier.weight(1f)) {
+                        SlimBarButton(
+                            "rotate-ccw",
+                            "복원",
+                            modifier = Modifier.weight(SELECTION_BAR_RESTORE_WEIGHT)
+                        ) {
                             onRestoreSelected(selectedUris.toList())
+                        }
+                        SlimBarDivider()
+                        SlimBarButton(
+                            "trash",
+                            "영구 삭제",
+                            destructive = true,
+                            modifier = Modifier.weight(SELECTION_BAR_DELETE_WEIGHT)
+                        ) {
+                            onDeleteSelected(selectedUris.toList())
                         }
                     }
                 }
@@ -4593,23 +4721,23 @@ private fun RestoredPhotoTile(
     }
 }
 
+/**
+ * 하단 선택 바(SlimSelectionBar) — 6개 화면 공통 규격(시안 v3).
+ *
+ * 불투명 배경 위에 선택 수를 두고, 그 아래 단일 흰 카드(높이 64dp·곡률 12dp) 안에
+ * 세로 구분선과 세로형 버튼(아이콘 위·글자 아래)을 놓는다. 배경이 불투명해
+ * "N개 선택됨" 글자가 사진 위에 겹쳐 보이지 않는다.
+ */
 @Composable
 private fun SlimSelectionBar(
     badgeText: String,
     modifier: Modifier = Modifier,
-    destructiveLabel: String? = null,
-    destructiveIcon: String = "shredder",
-    destructiveEnabled: Boolean = true,
-    onDestructive: (() -> Unit)? = null,
     content: @Composable RowScope.() -> Unit
 ) {
-    // B안(2단 슬림 바): 불투명 흰색 + 얇은 테두리 + 부드러운 그림자. 글래스모피즘/반투명은 쓰지 않는다.
-    // 선택 수는 버튼 카드나 말풍선으로 감싸지 않고, 흰 바 바로 위 왼쪽에 일반 텍스트로만 둔다.
-    // 2단은 흰색 슬림 바로, 치명적 동작은 간격을 둔 붉은 캡슐로 분리한다.
     Column(
-        modifier.fillMaxWidth(),
+        modifier.fillMaxWidth().background(CanvasColor).padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(
             badgeText,
@@ -4618,89 +4746,49 @@ private fun SlimSelectionBar(
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(start = 4.dp)
         )
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Surface(
+            modifier = Modifier.fillMaxWidth().height(SELECTION_BAR_HEIGHT_DP.dp),
+            shape = RoundedCornerShape(SELECTION_BAR_CORNER_DP.dp),
+            color = Color.White,
+            shadowElevation = 3.dp
         ) {
-            Surface(
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(CARD_CORNER_DP.dp),
-                color = SurfaceWarm,
-                shadowElevation = 6.dp
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    // 버튼을 같은 폭으로 나누지 않고 내용 폭대로 두어, 두세 버튼짜리 바
-                    // ([재편집 | 용량 조절], [앨범 합치기 | 용량 조절])가 한 줄에 깔끔히 들어가게 한다.
-                    // 네 칸짜리 앨범 관리 바는 버튼 쪽에서 weight를 줘 같은 폭으로 나눈다.
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    content = content
-                )
-            }
-            if (destructiveLabel != null && onDestructive != null) {
-                SlimBarDestructiveButton(destructiveIcon, destructiveLabel, destructiveEnabled, onDestructive)
-            }
+            Row(
+                Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+                content = content
+            )
         }
     }
 }
 
+/** 선택 바 버튼 사이 세로 구분선. */
+@Composable
+private fun SlimBarDivider() {
+    Box(Modifier.width(1.dp).height(24.dp).background(LineWarm))
+}
+
+/**
+ * 선택 바의 세로형 버튼 하나: 아이콘 위, 글자 아래.
+ * 네 칸짜리 바에서도 "앨범 합치기"가 잘리지 않게 글자는 11sp 한 줄, 아이콘은 19dp로 둔다.
+ * 영구 삭제 같은 치명적 버튼은 배경색 없이 아이콘·글자만 빨간색([destructive])으로 둔다.
+ */
 @Composable
 private fun SlimBarButton(
     icon: String,
     label: String,
     enabled: Boolean = true,
-    filled: Boolean = false,
-    accent: Boolean = false,
+    destructive: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val contentColor = when {
         !enabled -> Muted.copy(alpha = 0.45f)
-        filled -> Color.White
-        accent -> Accent
+        destructive -> Danger
         else -> Ink
     }
-    val background = when {
-        !enabled -> Color.Transparent
-        filled -> Accent
-        accent -> AccentSoft
-        else -> Color.Transparent
-    }
-    Row(
-        modifier.clip(RoundedCornerShape(50)).background(background)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
-    ) {
-        LucideIcon(icon, Modifier.size(15.dp), color = contentColor)
-        Spacer(Modifier.size(3.dp))
-        Text(label, color = contentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-    }
-}
-
-/**
- * 앨범 관리(편집한 앨범) 하단 바의 큰 버튼 하나.
- *
- * 썸이 닿기 쉽게 아이콘을 위에, 제목을 아래에 쌓고 네 칸을 같은 폭으로 나눈다([AlbumAction]).
- * 좁은 화면(360dp)에서도 "앨범 합치기"가 잘리거나 두 줄로 겹치지 않도록 글자를 11sp 한 줄로 두고,
- * 아이콘은 19dp로 줄여 글자 폭을 넣어 준다. 버튼 높이는 터치 최소 영역(48dp)보다 큰 52dp다.
- */
-@Composable
-private fun AlbumActionButton(
-    icon: String,
-    label: String,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val contentColor = if (enabled) Ink else Muted.copy(alpha = 0.45f)
     Column(
         modifier = modifier
-            .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .fillMaxHeight()
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 2.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -4720,30 +4808,6 @@ private fun AlbumActionButton(
         )
     }
 }
-
-@Composable
-private fun SlimBarDestructiveButton(
-    icon: String,
-    label: String,
-    enabled: Boolean,
-    onClick: () -> Unit
-) {
-    // 되돌리기 힘든 동작은 흰 바와 간격을 둔 연한 붉은 캡슐로 분리한다.
-    val contentColor = if (enabled) Color(0xFFC64B4B) else Color(0xFFC64B4B).copy(alpha = 0.42f)
-    Row(
-        Modifier.clip(RoundedCornerShape(50))
-            .background(Color(0xFFFFEEEE))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
-    ) {
-        LucideIcon(icon, Modifier.size(15.dp), color = contentColor)
-        Spacer(Modifier.size(4.dp))
-        Text(label, color = contentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-    }
-}
-
 /**
  * 병합 앨범명 팝업의 추천 칩 영역.
  * 날짜 요약·개별 날짜·감지된 도시·기존 앨범 이름을 구분 없이 한 목록으로 받아,
@@ -5018,18 +5082,33 @@ private fun rememberPhotoThumbnail(uri: Uri?, targetPx: Int): Bitmap? {
 
 @Composable
 private fun AlbumPreviewRow(albums: List<PhotoAlbum>, modifier: Modifier = Modifier) {
-    val previews = albums.sortedByDescending { it.photos.maxOfOrNull { photo -> photo.date } ?: 0L }.take(3)
-    if (previews.isEmpty()) {
-        Box(modifier, contentAlignment = Alignment.Center) {
-            Text("앨범 없음", color = Muted, fontSize = 11.sp)
+    val previews = albums.sortedByDescending { it.photos.maxOfOrNull { photo -> photo.date } ?: 0L }
+        .take(HOME_ALBUM_PREVIEW_MAX)
+    // 앨범이 1개면 1칸 꽉 채우고, 2개면 2칸으로 나누며, 3개 이상이면 기존 1+2 콜라주를 그린다.
+    // 빈 회색 칸을 남기지 않는다.
+    when (homeAlbumPreviewLayout(previews.size)) {
+        HomeAlbumPreviewLayout.NONE -> {
+            Box(modifier, contentAlignment = Alignment.Center) {
+                Text("앨범 없음", color = Muted, fontSize = 11.sp)
+            }
         }
-        return
-    }
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(HOME_GALLERY_GAP_DP.dp)) {
-        BentoPreviewTile(previews.getOrNull(0), Modifier.weight(1.6f).fillMaxHeight())
-        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(HOME_GALLERY_GAP_DP.dp)) {
-            BentoPreviewTile(previews.getOrNull(1), Modifier.weight(1f).fillMaxWidth())
-            BentoPreviewTile(previews.getOrNull(2), Modifier.weight(1f).fillMaxWidth())
+        HomeAlbumPreviewLayout.SINGLE -> {
+            BentoPreviewTile(previews[0], modifier.fillMaxSize())
+        }
+        HomeAlbumPreviewLayout.PAIR -> {
+            Row(modifier, horizontalArrangement = Arrangement.spacedBy(HOME_GALLERY_GAP_DP.dp)) {
+                BentoPreviewTile(previews[0], Modifier.weight(1f).fillMaxHeight())
+                BentoPreviewTile(previews[1], Modifier.weight(1f).fillMaxHeight())
+            }
+        }
+        HomeAlbumPreviewLayout.COLLAGE -> {
+            Row(modifier, horizontalArrangement = Arrangement.spacedBy(HOME_GALLERY_GAP_DP.dp)) {
+                BentoPreviewTile(previews.getOrNull(0), Modifier.weight(1.6f).fillMaxHeight())
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(HOME_GALLERY_GAP_DP.dp)) {
+                    BentoPreviewTile(previews.getOrNull(1), Modifier.weight(1f).fillMaxWidth())
+                    BentoPreviewTile(previews.getOrNull(2), Modifier.weight(1f).fillMaxWidth())
+                }
+            }
         }
     }
 }
@@ -5214,6 +5293,7 @@ private fun BentoPhotoGrid(
     bandState: LazyListState,
     selected: List<Uri>,
     onPhotoTap: (Int) -> Unit,
+    favoriteUris: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     val scrollTarget = rememberFastScrollTarget(bandState)
@@ -5226,7 +5306,7 @@ private fun BentoPhotoGrid(
         ) {
             items(plan.size, key = { plan[it].tiles.first().index }) { bandIndex ->
                 val band = plan[bandIndex]
-                BentoBandContent(band, photos, selected, onPhotoTap)
+                BentoBandContent(band, photos, selected, onPhotoTap, favoriteUris)
             }
         }
     }
@@ -5245,6 +5325,7 @@ private fun GalleryBentoGrid(
     bandState: LazyListState,
     selected: List<Uri>,
     onPhotoTap: (Int) -> Unit,
+    favoriteUris: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     val scrollTarget = rememberFastScrollTarget(bandState)
@@ -5259,7 +5340,7 @@ private fun GalleryBentoGrid(
             items(plan.rows.size, key = { plan.rows[it].itemIndex }) { rowIndex ->
                 when (val row = plan.rows[rowIndex]) {
                     is GalleryDateHeaderRow -> GalleryDateHeader(row)
-                    is GalleryBandRow -> BentoBandContent(row.band, photos, selected, onPhotoTap)
+                    is GalleryBandRow -> BentoBandContent(row.band, photos, selected, onPhotoTap, favoriteUris)
                 }
             }
         }
@@ -5292,7 +5373,8 @@ private fun BentoBandContent(
     band: BentoBand,
     photos: List<PhotoEntry>,
     selected: List<Uri>,
-    onPhotoTap: (Int) -> Unit
+    onPhotoTap: (Int) -> Unit,
+    favoriteUris: Set<String> = emptySet()
 ) {
     Box(Modifier.fillMaxWidth().height(band.heightDp.dp).clipToBounds()) {
         band.tiles.forEach { tile ->
@@ -5302,6 +5384,7 @@ private fun BentoBandContent(
                 photo = photo,
                 selectedNumber = number.takeIf { it > 0 },
                 targetPx = bentoTileTargetPx(tile.widthDp, tile.heightDp),
+                favorite = photo.uri.toString() in favoriteUris,
                 modifier = Modifier
                     .offset(x = tile.xDp.dp, y = tile.yDp.dp)
                     .width(tile.widthDp.dp)
@@ -5328,6 +5411,7 @@ private fun BentoPhotoTile(
     selectedNumber: Int?,
     targetPx: Int,
     modifier: Modifier = Modifier,
+    favorite: Boolean = false,
     onClick: () -> Unit
 ) {
     val bitmap = rememberPhotoThumbnail(photo.uri, targetPx)
@@ -5339,6 +5423,16 @@ private fun BentoPhotoTile(
     ) {
         bitmap?.let {
             Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+        // 즐겨찾기된 사진은 썸네일 오른쪽 아래에 작은 하트 배지를 단다(선택 번호 배지는 위쪽).
+        if (favorite) {
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(4.dp).size(18.dp)
+                    .clip(CircleShape).background(Color.White.copy(alpha = 0.9f)),
+                contentAlignment = Alignment.Center
+            ) {
+                LucideIcon("heart-filled", Modifier.size(11.dp), color = Danger)
+            }
         }
         if (selectedNumber != null) {
             Box(Modifier.matchParentSize().background(Accent.copy(alpha = 0.26f)))
@@ -5645,6 +5739,8 @@ private fun AlbumPhotoViewer(
     photos: List<PhotoEntry>,
     initialIndex: Int,
     albumName: String,
+    favoriteUris: Set<String> = emptySet(),
+    onToggleFavorite: (PhotoEntry) -> Unit = {},
     onAlbumEmpty: () -> Unit,
     onEdit: (PhotoEntry) -> Unit,
     onDelete: (PhotoEntry) -> Unit
@@ -5721,6 +5817,15 @@ private fun AlbumPhotoViewer(
                         ViewerIconButton("pencil-line", "재편집", Ink) {
                             currentPhoto?.let(onEdit)
                         }
+                        // 즐겨찾기 하트 토글: 오른쪽 위 pencil-line · trash 사이에 둔다(채워진 하트 ↔ 빈 하트).
+                        val isCurrentFavorite = currentPhoto?.uri?.toString()?.let { it in favoriteUris } == true
+                        ViewerIconButton(
+                            icon = if (isCurrentFavorite) "heart-filled" else "heart",
+                            label = if (isCurrentFavorite) "즐겨찾기 해제" else "즐겨찾기",
+                            tint = if (isCurrentFavorite) Danger else Ink
+                        ) {
+                            currentPhoto?.let(onToggleFavorite)
+                        }
                         ViewerIconButton("trash", "삭제", Danger) {
                             currentPhoto?.let(onDelete)
                         }
@@ -5792,10 +5897,15 @@ private fun PhotoEditorScreen(
     currentIndex: Int,
     totalCount: Int,
     reedit: Boolean,
+    reeditNewAlbumPrefill: String,
+    reeditAlbumDateLabel: String,
+    reeditAlbumLocationLabel: String,
+    onToggleAlbumNameToken: (TextFieldValue, String) -> TextFieldValue,
+    onReeditNewAlbumPath: (String) -> String,
     onSkip: () -> Unit,
     onDelete: () -> Unit,
     batchAlbumPath: String?,
-    onSaved: (String) -> Unit,
+    onSaved: (String, Uri, Uri?) -> Unit,
     onDirtyChanged: (Boolean) -> Unit,
     onSavingChanged: (Boolean) -> Unit,
     onError: (String) -> Unit
@@ -5811,6 +5921,10 @@ private fun PhotoEditorScreen(
     var tiltGestureStart by remember(photo.uri) { mutableStateOf<EditState?>(null) }
     var saving by remember { mutableStateOf(false) }
     var showDeleteDialog by remember(photo.uri) { mutableStateOf(false) }
+    // 재편집 [저장] 저장 위치 선택(기존 앨범 / 새 앨범)과 새 앨범 이름 입력 팝업
+    var showSaveDestinationDialog by remember(photo.uri) { mutableStateOf(false) }
+    var showReeditAlbumNameDialog by remember(photo.uri) { mutableStateOf(false) }
+    var reeditAlbumNameField by remember(photo.uri) { mutableStateOf(TextFieldValue("")) }
     // 하단 툴바에서 펼친 도구. null이면 기본 4버튼 툴바, "crop"이면 비율 선택, "tilt"면 기울기 슬라이더.
     var activeTool by remember(photo.uri) { mutableStateOf<String?>(null) }
     var ratioOrientation by remember(photo.uri) { mutableStateOf("세로") }
@@ -6009,22 +6123,14 @@ private fun PhotoEditorScreen(
     }
 
     /**
-     * [저장]. 갤러리에서 고른 사진을 새 편집 앨범으로 만들 때는 새 편집본 파일을 만들고,
-     * 재편집에서는 기존 편집본 파일 하나만 같은 앨범·같은 이름으로 교체한다(다른 사진·앨범은 그대로).
+     * 실제 저장 실행.
+     * - 재편집 [기존 앨범](destinationAlbumPath == null): 기존 편집본을 같은 자리에서 교체한다(기존 로직 그대로).
+     * - 재편집 [새 앨범](destinationAlbumPath != null): 새 앨범 폴더에 새 편집본을 저장하고 이전 편집본은 그대로 둔다.
+     * - 새 편집: 갤러리에서 고른 사진을 새 편집 앨범에 저장한다.
      */
-    fun saveCurrentPhoto() {
-        val source = original
-        if (source == null) {
-            onError("사진을 불러오는 중입니다.")
-            return
-        }
-        val plan = reeditPlan
-        if (reedit && plan == null) {
-            onError("재편집 정보를 불러오는 중입니다.")
-            return
-        }
-        // 처음 열었을 때와 같은 상태면 파일을 다시 인코딩하지 않는다(화질 손실만 생긴다).
+    fun performSave(source: Bitmap, plan: ReeditLoadPlan?, destinationAlbumPath: String?) {
         val unchanged = reedit && plan != null && state == plan.initialState
+        val saveToNewAlbum = reedit && plan != null && !unchanged && destinationAlbumPath != null
         saving = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -6037,6 +6143,11 @@ private fun PhotoEditorScreen(
                                 displayName = photo.name
                             )
                         )
+                    } else if (destinationAlbumPath != null) {
+                        // 새 앨범 저장: 이전 편집본은 지우지 않고 그대로 두며, 새 앨범에 새 편집본을 만든다.
+                        saveReeditedCopyToNewAlbum(context, photo, source, state, plan, destinationAlbumPath).onSuccess { edit ->
+                            recordReeditedCopyAsNew(context, plan, photo, edit, state)
+                        }
                     } else {
                         saveReeditedCopy(context, photo, source, state, plan).onSuccess { edit ->
                             // 이력의 레시피(파일이 옮겨졌으면 URI·이름도)를 최신 상태로 맞춘다.
@@ -6068,13 +6179,44 @@ private fun PhotoEditorScreen(
             }
             saving = false
             if (result.isSuccess) {
+                val saved = result.getOrThrow()
                 val message = if (unchanged) "변경한 것이 없어 그대로 두었습니다" else "저장됨"
                 android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
-                val savedAlbumPath = result.getOrThrow().relativePath
+                // 재편집 [기존 앨범] 교체로 URI가 바뀌었을 때만 즐겨찾기 키를 새 URI로 옮긴다.
+                val replacedFrom = if (reedit && plan != null && !saveToNewAlbum && !unchanged &&
+                    saved.uri.toString() != plan.editedUri
+                ) Uri.parse(plan.editedUri) else null
                 delay(350)
-                onSaved(savedAlbumPath)
+                onSaved(saved.relativePath, saved.uri, replacedFrom)
             } else onError("편집본 저장에 실패했습니다: ${result.exceptionOrNull()?.message ?: "알 수 없는 오류"}")
         }
+    }
+
+
+    /**
+     * [저장]. 갤러리에서 고른 사진을 새 편집 앨범으로 만들 때는 새 편집본 파일을 만들고,
+     * 재편집에서는 기존 편집본 파일 하나만 같은 앨범·같은 이름으로 교체한다(다른 사진·앨범은 그대로).
+     */
+    fun saveCurrentPhoto() {
+        val source = original
+        if (source == null) {
+            onError("사진을 불러오는 중입니다.")
+            return
+        }
+        val plan = reeditPlan
+        if (reedit && plan == null) {
+            onError("재편집 정보를 불러오는 중입니다.")
+            return
+        }
+        // 처음 열었을 때와 같은 상태면 파일을 다시 인코딩하지 않는다(화질 손실만 생긴다).
+        val unchanged = reedit && plan != null && state == plan.initialState
+        // 재편집으로 실제로 바뀐 내용을 저장할 때는 저장 위치부터 묻는다.
+        // 제목: "재편집본은 어디에 저장할까요?" / 버튼: [기존 앨범] · [새 앨범] (단순 닫기용 취소 없음)
+        if (reedit && plan != null && !unchanged) {
+            showSaveDestinationDialog = true
+            return
+        }
+        performSave(source, plan, destinationAlbumPath = null)
     }
 
     // 선택 도구별 진입 애니메이션. 아이콘 이동과 상세 옵션은 같은 타임라인에서 겹쳐 진행한다.
@@ -6375,6 +6517,107 @@ private fun PhotoEditorScreen(
                 }
             }
         }
+    }
+
+    if (showSaveDestinationDialog) {
+        // 재편집 [저장] 저장 위치 선택: 제목 "재편집본은 어디에 저장할까요?" / [기존 앨범] · [새 앨범].
+        // 단순 닫기용 취소 버튼과 부가 설명 문구는 두지 않는다.
+        AlertDialog(
+            shape = RoundedCornerShape(CARD_CORNER_DP.dp),
+            onDismissRequest = { showSaveDestinationDialog = false },
+            title = { Text("재편집본은 어디에 저장할까요?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSaveDestinationDialog = false
+                    val source = original
+                    val plan = reeditPlan
+                    if (source != null && plan != null) performSave(source, plan, destinationAlbumPath = null)
+                }) { Text("기존 앨범") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showSaveDestinationDialog = false
+                    reeditAlbumNameField = TextFieldValue(
+                        reeditNewAlbumPrefill,
+                        selection = TextRange(reeditNewAlbumPrefill.length)
+                    )
+                    showReeditAlbumNameDialog = true
+                }) { Text("새 앨범") }
+            }
+        )
+    }
+
+    if (showReeditAlbumNameDialog) {
+        // 새 앨범 이름 입력 팝업: <기존 앨범명>_1(이미 있으면 _2, _3…)을 미리 채우고,
+        // 기존 새 앨범 팝업처럼 촬영 날짜·위치 추천 칩을 함께 둔다.
+        AlertDialog(
+            shape = RoundedCornerShape(CARD_CORNER_DP.dp),
+            onDismissRequest = { showReeditAlbumNameDialog = false },
+            title = { Text("새 앨범 이름") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = reeditAlbumNameField,
+                        onValueChange = { reeditAlbumNameField = it },
+                        singleLine = true,
+                        label = { Text("앨범명") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val dateIncluded = reeditAlbumDateLabel.isNotBlank() &&
+                            reeditAlbumNameField.text.contains(reeditAlbumDateLabel)
+                        val locationAvailable = reeditAlbumLocationLabel.isNotBlank() &&
+                            reeditAlbumLocationLabel !in setOf("위치 정보 없음", "위치 권한 없음", "위치 확인 중...")
+                        val locationIncluded = locationAvailable &&
+                            reeditAlbumNameField.text.contains(reeditAlbumLocationLabel)
+                        Row(
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = reeditAlbumDateLabel.isNotBlank()) {
+                                    reeditAlbumNameField = onToggleAlbumNameToken(reeditAlbumNameField, reeditAlbumDateLabel)
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            LucideIcon("calendar-days", Modifier.size(17.dp), color = if (dateIncluded) Accent else Muted)
+                            Text(reeditAlbumDateLabel, color = if (dateIncluded) Accent else Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Row(
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = locationAvailable) {
+                                    reeditAlbumNameField = onToggleAlbumNameToken(reeditAlbumNameField, reeditAlbumLocationLabel)
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            LucideIcon("map-pinned", Modifier.size(17.dp), color = if (locationIncluded) Accent else Muted)
+                            Text(reeditAlbumLocationLabel, color = if (locationIncluded) Accent else Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val safeName = reeditAlbumNameField.text.trim().replace(Regex("[\\\\/:*?\"<>|]"), "")
+                    if (safeName.isBlank()) {
+                        onError("앨범명을 입력해 주세요.")
+                    } else {
+                        val path = onReeditNewAlbumPath(safeName)
+                        showReeditAlbumNameDialog = false
+                        val source = original
+                        val plan = reeditPlan
+                        if (source != null && plan != null) performSave(source, plan, destinationAlbumPath = path)
+                    }
+                }) { Text("생성") }
+            }
+        )
     }
 
     if (showDeleteDialog) {
@@ -7684,6 +7927,122 @@ private suspend fun saveReeditedCopy(
         sizeBytes = queryPhotoSizeBytes(context, output),
         dateTaken = storedDate
     )
+}
+
+/**
+ * 재편집 [새 앨범] 저장: 새 앨범 폴더([destinationPath])에 새 편집본을 만들고
+ * 이전 편집본은 지우지 않고 그대로 둔다.
+ *
+ * 같은 앨범에 임시 이름으로 썼다가 지우고 이름을 되돌리는 [saveReeditedCopy]와 달리,
+ * 새 앨범 폴더는 비어 있으므로 기존 편집본과 같은 이름으로 바로 저장한다.
+ * 기준 이미지·인코딩·EXIF 복사는 [saveReeditedCopy]와 같은 규칙을 쓴다.
+ */
+private suspend fun saveReeditedCopyToNewAlbum(
+    context: android.content.Context,
+    photo: PhotoEntry,
+    source: Bitmap,
+    state: EditState,
+    plan: ReeditLoadPlan,
+    destinationPath: String
+): Result<SavedEdit> = runCatching {
+    val resolver = context.contentResolver
+    val sourceEditedUri = Uri.parse(plan.editedUri)
+    require(sourceEditedUri.scheme == "content") { "편집본 위치를 확인할 수 없습니다." }
+
+    val existingMime = runCatching { resolver.getType(sourceEditedUri) }.getOrNull()
+    val outputMime = reeditOutputMime(existingMime, state.cropCircle)
+    val format = when (outputMime) {
+        "image/png" -> Bitmap.CompressFormat.PNG
+        "image/webp" -> Bitmap.CompressFormat.WEBP
+        else -> Bitmap.CompressFormat.JPEG
+    }
+    val extension = editFileExtension(outputMime)
+    val albumPath = if (destinationPath.endsWith("/")) destinationPath else "$destinationPath/"
+    val oldName = photo.name.ifBlank { queryPhotoMetadata(context, sourceEditedUri).first }
+    val outputName = "${oldName.substringBeforeLast('.', oldName)}.$extension"
+
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, outputName)
+        put(MediaStore.Images.Media.MIME_TYPE, outputMime)
+        put(MediaStore.Images.Media.RELATIVE_PATH, albumPath)
+        val taken = if (photo.dateTaken > 0L) photo.dateTaken else photo.date
+        if (taken > 0L) put(MediaStore.Images.Media.DATE_TAKEN, taken)
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
+    val output = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        ?: error("편집본을 저장할 위치를 만들지 못했습니다.")
+    try {
+        resolver.openOutputStream(output)?.use { stream ->
+            val edited = applyTransforms(source, state)
+            if (!edited.compress(format, 95, stream)) error("이미지 인코딩에 실패했습니다.")
+            if (edited !== source && !edited.isRecycled) edited.recycle()
+        } ?: error("편집본 파일을 열지 못했습니다.")
+        // 촬영일시·기기·GPS 등 메타데이터는 기존 편집본에 복사되어 있으므로 그 파일에서 옮긴다.
+        copyExifMetadata(resolver, sourceEditedUri, output)
+        resolver.update(
+            output,
+            ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) },
+            null,
+            null
+        )
+    } catch (e: Exception) {
+        resolver.delete(output, null, null)
+        throw e
+    }
+    val (storedName, storedDate) = queryPhotoMetadata(context, output)
+    SavedEdit(
+        uri = output,
+        relativePath = albumPath,
+        displayName = storedName,
+        sizeBytes = queryPhotoSizeBytes(context, output),
+        dateTaken = storedDate
+    )
+}
+
+/**
+ * 재편집 [새 앨범] 저장 뒤 Room DB 이력에 새 편집본 행을 더한다.
+ * 기존 편집본의 이력 행(원본 연결·원본 정보)을 그대로 복사해 새 URI·새 경로·새 레시피로 남긴다.
+ * 이력이 없으면(원본이 삭제된 재편집 등) 지금 정보로 새 행을 만든다.
+ */
+private suspend fun recordReeditedCopyAsNew(
+    context: android.content.Context,
+    plan: ReeditLoadPlan,
+    photo: PhotoEntry,
+    saved: SavedEdit,
+    state: EditState
+) {
+    runCatching {
+        val now = System.currentTimeMillis()
+        val sourceRow = EditHistoryStore.findEditedPhoto(context, plan.editedUri)
+        val entity = if (sourceRow != null) {
+            sourceRow.copy(
+                id = 0L,
+                editedUri = saved.uri.toString(),
+                editedRelativePath = saved.relativePath,
+                editedDisplayName = saved.displayName,
+                editRecipeJson = EditRecipeJson.encode(state),
+                status = PhotoStatus.ACTIVE,
+                createdAt = now,
+                updatedAt = now
+            )
+        } else {
+            EditedPhotoEntity(
+                originalUri = plan.sourceUri,
+                originalRelativePath = photo.relativePath,
+                originalDisplayName = photo.name,
+                originalDateTaken = if (photo.dateTaken > 0L) photo.dateTaken else photo.date,
+                originalSizeBytes = queryPhotoSizeBytes(context, Uri.parse(plan.sourceUri)),
+                editedUri = saved.uri.toString(),
+                editedRelativePath = saved.relativePath,
+                editedDisplayName = saved.displayName,
+                editRecipeJson = EditRecipeJson.encode(state),
+                status = PhotoStatus.ACTIVE,
+                createdAt = now,
+                updatedAt = now
+            )
+        }
+        EditHistoryStore.recordEditedPhoto(context, entity)
+    }.onFailure { android.util.Log.w("PhotoEditorDb", "재편집 새 앨범 이력 기록을 건너뜁니다(저장은 완료).", it) }
 }
 
 private suspend fun saveEditedCopy(

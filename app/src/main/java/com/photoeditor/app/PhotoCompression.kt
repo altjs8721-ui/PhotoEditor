@@ -272,13 +272,29 @@ internal fun uniqueAlbumCopyName(desired: String, takenNames: Set<String>): Stri
 }
 
 /**
- * 용량 조절 앨범으로 복사할 대상 폴더 경로(`Pictures/PhotoEditor/Upload/<이름>/`)를 정한다.
+ * 편집 앨범에서 복사한 `용량 조절` 폴더 이름에 붙이는 접미사.
  *
- * 같은 이름의 폴더가 이미 있으면 `이름_2` 규칙을 쓰고, 정한 이름을 [takenNames]에 넣어
+ * 삼성 갤러리는 경로가 다른 같은 이름 폴더(`Pictures/PhotoEditor/<이름>` vs
+ * `Pictures/PhotoEditor/Upload/<이름>`)를 하나로 합쳐 보여 주므로, 복사본 폴더는
+ * `<앨범명>_용량조절`로 만들어 이름이 겹치지 않게 한다.
+ */
+internal const val RESIZE_ALBUM_FOLDER_SUFFIX = "_용량조절"
+
+/** `용량 조절` 폴더 이름의 기준값: `<앨범명>_용량조절`(이미 붙어 있으면 그대로, 빈 이름은 `용량 조절`). */
+internal fun resizeAlbumFolderBase(albumName: String): String {
+    val safe = sanitizeAlbumFolderName(albumName)
+    if (safe.isBlank()) return "용량 조절"
+    return if (safe.endsWith(RESIZE_ALBUM_FOLDER_SUFFIX)) safe else "$safe$RESIZE_ALBUM_FOLDER_SUFFIX"
+}
+
+/**
+ * 용량 조절 앨범으로 복사할 대상 폴더 경로(`Pictures/PhotoEditor/Upload/<앨범명>_용량조절/`)를 정한다.
+ *
+ * 같은 이름의 폴더가 이미 있으면 `_2`, `_3` 규칙을 쓰고, 정한 이름을 [takenNames]에 넣어
  * 같은 묶음에서 다음 앨범이 같은 폴더를 다시 고르지 않게 한다.
  */
 internal fun nextResizeTargetPath(albumName: String, takenNames: MutableSet<String>): String {
-    val folderName = uniqueAlbumCopyName(albumName, takenNames)
+    val folderName = uniqueAlbumCopyName(resizeAlbumFolderBase(albumName), takenNames)
     takenNames += folderName
     return "$PHOTO_EDITOR_UPLOAD_FOLDER/$folderName/"
 }

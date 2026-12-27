@@ -4094,3 +4094,116 @@ AlbumPhotoViewer에서 사진 정보(앨범명 / 해상도·용량)가 Horizonta
 6) 병합·이름 변경 뒤 앨범 목록과 사진이 그대로 보이고, 앱을 다시 열어도 새 앨범이 유지되는지
 7) 앱을 쓰기 전부터 남아 있던 빈 폴더가 병합이나 이름 변경을 한 번 한 뒤 함께 정리되는지
 8) 사진이 들어 있는 앨범 폴더는 어떤 경우에도 지워지지 않는지
+
+
+============================================================
+[2026-12-27 PhotoEditor 12건 개편 — 하단 선택 바 통일·공유·즐겨찾기·재편집 저장 위치]
+============================================================
+
+1) 반영한 12건
+
+1) 하단 선택 바에 [공유] 추가(편집 앨범 사진 목록·용량 조절 사진 목록 둘 다)
+   - ACTION_SEND(1장) / ACTION_SEND_MULTIPLE(2장 이상), type image/*,
+     FLAG_GRANT_READ_URI_PERMISSION, ClipData에 URI 포함.
+   - 화면의 선택 번호(1 → 2 → … → N) 순서 그대로 URI를 넘긴다.
+   - 아이콘: Lucide share-2 (신규 등록).
+2) 선택 후 삭제 확인창 문구 통일
+   - 앨범 사진 목록(편집 앨범·용량 조절 공용) 우상단 ⋮ [삭제] → 확인창
+     "${count}개의 사진을 삭제할까요?". 단순 닫기용 취소 버튼 없음, 삭제 버튼 빨간색.
+3) 용량 조절 복사 폴더명에 접미사
+   - 편집 앨범 → 용량 조절 복사 폴더를 `<앨범명>_용량조절`로 만든다.
+     이미 있으면 `_용량조절_2`, `_3`… (편집 앨범 통째 복사·선택 복사 공통).
+     삼성 갤러리가 경로만 다른 같은 이름 폴더를 합쳐 보이는 문제 방지.
+4) 재편집 저장 위치 선택 팝업
+   - 재편집 [저장] 시 "재편집본은 어디에 저장할까요?" / [기존 앨범] · [새 앨범].
+   - 기존 앨범: 기존 로직대로 같은 자리에서 편집본 교체(이전 파일 제거).
+   - 새 앨범: "새 앨범 이름" 팝업(날짜·위치 추천 칩 포함)의 기본값을
+     `<기존 앨범명>_1`(이미 있으면 `_2`, `_3`…)로 채우고, 새 앨범 폴더에 새 편집본을 저장.
+     이전 편집본은 그대로 유지하고, Room 이력에는 기존 행의 원본 연결을 복사한 새 행을 남긴다.
+5) 사진 즐겨찾기(하트)
+   - 편집 앨범 사진 목록 다중 선택 바 [즐겨찾기](heart): 전부 즐겨찾기면 해제, 아니면 전부 등록.
+   - 크게 보기 우상단 pencil-line · trash 사이에 heart 토글(빈 하트 ↔ 채워진 하트).
+   - 썸네일 오른쪽 아래 작은 하트 배지(heart-filled).
+   - SharedPreferences(`favorite_photos`, 키 = MediaStore URI 문자열)에 영구 저장.
+     영구 삭제 시 키 제거, 재편집 [기존 앨범] 교체로 URI가 바뀌면 새 URI로 이동.
+6) 크게 보기 뒤로가기 2번 눌림 수정
+   - AndroidManifest `<application android:enableOnBackInvokedCallback="false">` 추가.
+   - showAlbumPhotoViewer를 켜고 끄는 경로 전수 점검(켜기: 앨범 사진 탭 1곳,
+     끄기: 뒤로가기 BackHandler · onAlbumEmpty · onEdit). BackHandler 한 곳에서 뷰어만 닫는다.
+   - 실기기 진단용 Log.d 한 줄: 태그 PhotoEditorBack
+     ("back: viewer=… screen=… selected=…").
+7) 이름 변경 아이콘 교체
+   - Lucide tag-cog SVG 원문을 LucideIcons.kt에 그대로 옮기고 이름 변경 메뉴에 적용.
+8) 용량 조절 앨범 목록 우상단 ⋮ 추가 + 하단 바 삭제 제거
+   - editAlbums와 같은 ⋮ 메뉴(이름 변경[tag-cog] · 앨범 삭제).
+   - 하단 바는 [앨범 합치기 | 용량 조절]만 유지. renameAlbum은 Upload/ 안에서만 이름을 바꾼다.
+9) 용량 조절 아이콘 통일
+   - 앨범 목록 카드 제목·하단 바 등 남아 있던 scaling 아이콘을 expand로 교체(앱 전체 expand).
+10) 홈 편집한 사진·용량 조절 카드 빈 회색 칸 제거
+    - 앨범 1개: 1칸 꽉 채움, 2개: 2칸 분할, 3개 이상: 기존 1+2 콜라주.
+11) 홈 갤러리 사진 보기 카드 좌상단 정렬
+    - 16장 미만일 때 가운데 정렬 대신 Alignment.Top / Start로 왼쪽 위부터 채운다.
+12) 하단 SlimSelectionBar 6개 화면 통일(시안 v3)
+    - 불투명 배경(CanvasColor) + 단일 흰 카드(높이 64dp·곡률 12dp) + 세로 구분선 +
+      세로형 버튼(아이콘 위·글자 아래 11sp).
+    - 갤러리: [+ 새 편집 앨범 만들기] / 편집한 사진(앨범 목록): [원본 정리 | 재편집 | 용량 조절 | 앨범 합치기]
+      편집한 사진(사진 목록): [재편집 | 용량 조절 | 즐겨찾기 | 공유] / 용량 조절(앨범 목록): [앨범 합치기 | 용량 조절]
+      용량 조절(사진 목록): [재편집 | 공유] / 휴지통: 한 카드 안 [복원 | 영구 삭제]
+      (복원:영구 삭제 폭 비중 5.4 : 1.25, 영구 삭제는 연분홍 배경 없이 빨간 아이콘·글자만).
+
+2) 수정 파일
+
+- app/src/main/java/com/photoeditor/app/FavoritePhotoStore.kt — 새 파일(즐겨찾기 저장·토글·URI 이동)
+- app/src/main/java/com/photoeditor/app/PhotoShare.kt — 새 파일(공유 액션·선택 순서 URI 규칙)
+- app/src/main/java/com/photoeditor/app/LucideIcons.kt — share-2 · heart · heart-filled · tag-cog 추가,
+  heart-filled는 채워 그리기(filledIcons)
+- app/src/main/java/com/photoeditor/app/AlbumOverflowMenu.kt — RENAME 아이콘 tag-cog, 사진 목록 선택 바
+  (AlbumPhotoAction: 편집 앨범 4버튼·용량 조절 2버튼)와 UploadAlbumAction 추가
+- app/src/main/java/com/photoeditor/app/PhotoCompression.kt — resizeAlbumFolderBase/`_용량조절` 접미사
+- app/src/main/java/com/photoeditor/app/HomeGallery.kt — homeAlbumPreviewLayout(1/2/3+ 배치 규칙)
+- app/src/main/java/com/photoeditor/app/DesignSpec.kt — 선택 바 규격 상수(64dp·12dp·5.4·1.25)
+- app/src/main/java/com/photoeditor/app/data/ReeditPlan.kt — nextReeditAlbumName(프리필 `<앨범명>_1`)
+- app/src/main/java/com/photoeditor/app/MainActivity.kt — 위 12건 화면·저장 흐름 반영
+- app/src/main/AndroidManifest.xml — enableOnBackInvokedCallback="false"
+- app/src/test/java/com/photoeditor/app/FavoritePhotoStoreTest.kt · PhotoShareTest.kt — 새 파일
+- AlbumOverflowMenuTest · DesignSpecTest · HomeGalleryTest · LucideIconsTest ·
+  PhotoCompressionTest · ReeditTest — 새 규칙 검사 추가/갱신
+- README.TXT — 이 기록
+
+3) 검증 (2026-12-27, 이 작업 환경)
+
+- JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 ANDROID_HOME=/workspace/tools/android-sdk
+  GRADLE_USER_HOME=/workspace/.gradle sh gradlew testDebugUnitTest --max-workers=1
+  -Pandroid.builder.sdkDownload=false
+  → BUILD SUCCESSFUL. 35개 클래스 427건, 실패 0.
+- sh gradlew assembleDebug --max-workers=1 -Pandroid.builder.sdkDownload=false
+  → BUILD SUCCESSFUL. app/build/outputs/apk/debug/app-debug.apk (40,179,864 bytes)
+  SHA-256 7a7de023b4f6fd3fa4f0e6c8f338af31dd1992b2e2ee316eff06bb3750c8eeb9
+  testOnly 없음, android:enableOnBackInvokedCallback="false" 확인.
+  서명: CN=Android Debug, SHA-256 08a3fca3…46d04a03 (이 환경 ~/.android/debug.keystore).
+  ※ 기존 temp-apk(251e93f, 2026-12-07 빌드)는 다른 키(aef9e641…4ca7768)로 서명돼 있어
+    덮어쓰기 설치가 되지 않는다. 한 번 지우고 설치하거나 Android Studio Run으로 설치한다.
+
+4) 실기기(갤럭시) 확인 항목
+
+1) 편집 앨범 사진 목록에서 2~3장을 순서대로 고르고 [공유] → 공유 시트에서 받은 순서가 1→2→…와 같은지,
+   용량 조절 사진 목록에서도 [재편집 | 공유] 두 버튼만 보이는지
+2) 사진 선택 후 우상단 ⋮ [삭제] → "${count}개의 사진을 삭제할까요?" 확인창(취소 버튼 없음)이 뜨고
+   삭제하면 휴지통으로 가는지 (편집 앨범·용량 조절 사진 목록 둘 다)
+3) 편집 앨범 또는 고른 사진을 용량 조절로 복사 → Upload/ 안에 `<앨범명>_용량조절` 폴더가 생기고
+   같은 앨범을 다시 복사하면 `_용량조절_2`가 되는지, 갤러리에서 편집 앨범과 합쳐 보이지 않는지
+4) 편집 앨범 사진을 재편집해 [저장] → "재편집본은 어디에 저장할까요?" 팝업(기존 앨범/새 앨범만 있는지)
+   · 기존 앨범: 같은 앨범에서 사진이 교체되고 이전 파일이 남지 않는지
+   · 새 앨범: 이름 칸이 `<기존 앨범명>_1`로 채워져 있고 생성하면 새 앨범에 새 편집본이 생기며
+     기존 앨범의 편집본은 그대로 남는지. 앱 재시작 후에도 새 편집본을 다시 재편집할 수 있는지
+5) 다중 선택 바 [즐겨찾기] → 하트 배지가 썸네일에 붙고, 다시 누르면 해제되는지
+   크게 보기 우상단 하트(빈 하트 ↔ 채워진 하트), 앱을 껐다 켜도 유지되는지
+6) 크게 보기에서 뒤로가기 한 번에 앨범 사진 목록으로 돌아오는지
+   (logcat: adb logcat -s PhotoEditorBack → back: viewer=true screen=albumPhotos … 로그 한 줄)
+7) 앨범 목록 ⋮ [이름 변경] 아이콘이 tag-cog 모양인지, 용량 조절 앨범 목록 우상단 ⋮로
+   이름 변경·앨범 삭제가 되는지, 하단 바에 삭제 버튼이 없는지
+8) 용량 조절 아이콘이 앨범 카드 제목·하단 바 모두 expand(네 방향 화살표)인지
+9) 홈 편집한 사진·용량 조절 카드: 앨범이 1개면 꽉 찬 1칸, 2개면 2칸, 3개 이상이면 1+2 콜라주로 보이는지
+10) 홈 갤러리 사진 보기 카드: 사진이 16장 미만일 때 왼쪽 위부터 채워지고 마지막 줄이 왼쪽 정렬인지
+11) 6개 화면의 하단 선택 바가 흰 카드 하나 + 세로 구분선 + 아이콘 위·글자 아래 64dp·곡률 12dp인지,
+    "N개 선택됨"이 사진 위에 겹치지 않는지, 휴지통 바는 복원 넓게/영구 삭제 좁게(빨간 아이콘·글자만)인지

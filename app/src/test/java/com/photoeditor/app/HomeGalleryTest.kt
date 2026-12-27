@@ -167,4 +167,27 @@ class HomeGalleryTest {
         val empty = homeLayoutDp(availableWidthDp = 360f, availableHeightDp = 690f, rows = 0)
         assertEquals(full.galleryCardHeightDp, empty.galleryCardHeightDp, 0.001f)
     }
+
+    // --- 홈 앨범 미리보기(빈 회색 칸 제거) ---
+
+    @Test
+    fun albumPreviewFillsOneTileForOneAlbum() {
+        assertEquals(HomeAlbumPreviewLayout.SINGLE, homeAlbumPreviewLayout(1))
+    }
+
+    @Test
+    fun albumPreviewSplitsTwoTilesForTwoAlbums() {
+        assertEquals(HomeAlbumPreviewLayout.PAIR, homeAlbumPreviewLayout(2))
+    }
+
+    @Test
+    fun albumPreviewUsesCollageForThreeOrMoreAlbums() {
+        assertEquals(HomeAlbumPreviewLayout.COLLAGE, homeAlbumPreviewLayout(3))
+        assertEquals(HomeAlbumPreviewLayout.COLLAGE, homeAlbumPreviewLayout(7))
+    }
+
+    @Test
+    fun albumPreviewShowsNoneWhenThereAreNoAlbums() {
+        assertEquals(HomeAlbumPreviewLayout.NONE, homeAlbumPreviewLayout(0))
+    }
 }

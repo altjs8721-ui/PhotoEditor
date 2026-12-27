@@ -61,4 +61,13 @@ class DesignSpecTest {
         // 2차 항목은 균등 분할하지 않고 20dp 간격으로 좌측부터 놓는다.
         assertEquals(20f, TRASH_SECONDARY_TAB_GAP_DP, 0f)
     }
+
+    @Test
+    fun selectionBarUsesTheV3Spec() {
+        // 시안 v3: 높이 64dp, 곡률 12dp, 휴지통 복원:영구 삭제 ≈ 5.4 : 1.25
+        assertEquals(64f, SELECTION_BAR_HEIGHT_DP, 0f)
+        assertEquals(12f, SELECTION_BAR_CORNER_DP, 0f)
+        assertEquals(5.4f, SELECTION_BAR_RESTORE_WEIGHT, 0f)
+        assertEquals(1.25f, SELECTION_BAR_DELETE_WEIGHT, 0f)
+    }
 }

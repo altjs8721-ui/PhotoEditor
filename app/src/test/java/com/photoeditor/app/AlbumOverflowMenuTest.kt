@@ -19,7 +19,7 @@ class AlbumOverflowMenuTest {
             ALBUM_OVERFLOW_ORDER.map { it.label }
         )
         assertEquals(
-            listOf("pencil-line", "trash"),
+            listOf("tag-cog", "trash"),
             ALBUM_OVERFLOW_ORDER.map { it.icon }
         )
         // 메뉴에 쓰는 아이콘은 모두 등록되어 있어야 한다(없으면 아이콘 없이 글자만 나온다).
@@ -100,6 +100,15 @@ class AlbumOverflowMenuTest {
     }
 
     @Test
+    fun renameUsesTheTagCogIcon() {
+        // 이름 변경 메뉴 아이콘은 사용자가 준 Lucide tag-cog 원문이다.
+        assertEquals("tag-cog", AlbumOverflowAction.RENAME.icon)
+        assertTrue(LucideIcons.has("tag-cog"))
+        assertFalse(ALBUM_OVERFLOW_ORDER.any { it.icon == "pencil-line" })
+        assertEquals(11, LUCIDE_SVG_PATHS.getValue("tag-cog").size)
+    }
+
+    @Test
     fun theOtherThreeActionsNeedOneAlbum() {
         for (count in 0..3) {
             for (action in listOf(
@@ -114,5 +123,69 @@ class AlbumOverflowMenuTest {
                 )
             }
         }
+    }
+
+    // ---- 사진 목록 선택 바(편집 앨범 · 용량 조절) ----
+
+    @Test
+    fun editAlbumPhotoBarOrderIsReeditResizeFavoriteShare() {
+        assertEquals(
+            listOf("재편집", "용량 조절", "즐겨찾기", "공유"),
+            EDIT_ALBUM_PHOTO_ACTIONS.map { it.label }
+        )
+        assertEquals(
+            listOf("crop", "expand", "heart", "share-2"),
+            EDIT_ALBUM_PHOTO_ACTIONS.map { it.icon }
+        )
+        EDIT_ALBUM_PHOTO_ACTIONS.forEach { action ->
+            assertTrue("${action.label} 아이콘(${action.icon})이 없습니다", LucideIcons.has(action.icon))
+        }
+    }
+
+    @Test
+    fun uploadAlbumPhotoBarHasOnlyReeditAndShare() {
+        assertEquals(
+            listOf("재편집", "공유"),
+            UPLOAD_ALBUM_PHOTO_ACTIONS.map { it.label }
+        )
+        assertEquals(
+            listOf("crop", "share-2"),
+            UPLOAD_ALBUM_PHOTO_ACTIONS.map { it.icon }
+        )
+    }
+
+    // ---- 용량 조절 앨범 목록 ----
+
+    @Test
+    fun uploadAlbumBarKeepsOnlyMergeAndResize() {
+        // 용량 조절 앨범 목록 하단 바는 [앨범 합치기 | 용량 조절]만 둔다(분리된 삭제 버튼 없음).
+        assertEquals(
+            listOf("앨범 합치기", "용량 조절"),
+            UPLOAD_ALBUM_ACTION_BAR_ORDER.map { it.label }
+        )
+        assertEquals(
+            listOf("merge", "expand"),
+            UPLOAD_ALBUM_ACTION_BAR_ORDER.map { it.icon }
+        )
+        UPLOAD_ALBUM_ACTION_BAR_ORDER.forEach { action ->
+            assertTrue("${action.label} 아이콘(${action.icon})이 없습니다", LucideIcons.has(action.icon))
+        }
+    }
+
+    @Test
+    fun uploadAlbumMergeNeedsTwoAlbumsAndResizeNeedsOne() {
+        assertFalse(isUploadAlbumActionEnabled(UploadAlbumAction.MERGE, 1))
+        assertTrue(isUploadAlbumActionEnabled(UploadAlbumAction.MERGE, 2))
+        assertTrue(isUploadAlbumActionEnabled(UploadAlbumAction.RESIZE, 1))
+        assertFalse(isUploadAlbumActionEnabled(UploadAlbumAction.RESIZE, 0))
+    }
+
+    @Test
+    fun resizeIconIsAlwaysExpandAcrossEveryBar() {
+        // 용량 조절은 어느 화면에서나 expand(네 방향 화살표) 하나만 쓴다.
+        assertEquals("expand", AlbumAction.RESIZE.icon)
+        assertEquals("expand", AlbumPhotoAction.RESIZE.icon)
+        assertEquals("expand", UploadAlbumAction.RESIZE.icon)
+        assertTrue(LucideIcons.has("expand"))
     }
 }

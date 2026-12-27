@@ -87,6 +87,19 @@ internal fun editFileExtension(mime: String): String = when (mime.trim().lowerca
     else -> "jpg"
 }
 
+/**
+ * 재편집 [새 앨범] 저장에서 앨범 이름 입력 칸의 기본값(프리필).
+ *
+ * `<기존 앨범명>_1` — 이미 있으면 `_2`, `_3`…을 붙인다.
+ * 기존 앨범과 다른 이름이라야 용량 조절 폴더처럼 갤러리에서 합쳐 보이지 않는다.
+ */
+internal fun nextReeditAlbumName(albumName: String, takenNames: Set<String>): String {
+    val base = albumName.trim().ifBlank { "앨범" }
+    var suffix = 1
+    while ("${base}_$suffix" in takenNames) suffix++
+    return "${base}_$suffix"
+}
+
 internal const val MIME_JPEG = "image/jpeg"
 internal const val MIME_PNG = "image/png"
 internal const val MIME_WEBP = "image/webp"

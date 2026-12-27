@@ -190,21 +190,32 @@ class PhotoCompressionTest {
     // ---- 복사 대상 폴더 경로(편집 앨범 통째 복사·선별 복사 공통) ----
 
     @Test
-    fun resizeTargetPathUsesAlbumNameUnderUploadFolder() {
+    fun resizeTargetPathUsesAlbumNameWithResizeSuffixUnderUploadFolder() {
+        // 삼성 갤러리가 경로만 다른 같은 이름 폴더를 합쳐 보이지 않게 `<앨범명>_용량조절`로 만든다.
         assertEquals(
-            "Pictures/PhotoEditor/Upload/여행/",
+            "Pictures/PhotoEditor/Upload/여행_용량조절/",
             nextResizeTargetPath("여행", mutableSetOf())
         )
+        assertEquals("여행_용량조절", resizeAlbumFolderBase("여행"))
     }
 
     @Test
     fun resizeTargetPathAvoidsExistingFoldersAndRegistersUsedName() {
-        val taken = mutableSetOf("여행")
-        assertEquals("Pictures/PhotoEditor/Upload/여행_2/", nextResizeTargetPath("여행", taken))
+        val taken = mutableSetOf("여행_용량조절")
+        assertEquals("Pictures/PhotoEditor/Upload/여행_용량조절_2/", nextResizeTargetPath("여행", taken))
         // 같은 묶음에서 다시 같은 앨범을 복사해도 이미 쓴 이름을 피한다.
-        assertEquals("Pictures/PhotoEditor/Upload/여행_3/", nextResizeTargetPath("여행", taken))
+        assertEquals("Pictures/PhotoEditor/Upload/여행_용량조절_3/", nextResizeTargetPath("여행", taken))
         // 앨범 여러 개를 한 번에 복사하면 각자 이름의 폴더를 쓴다.
-        assertEquals("Pictures/PhotoEditor/Upload/쇼핑/", nextResizeTargetPath("쇼핑", taken))
+        assertEquals("Pictures/PhotoEditor/Upload/쇼핑_용량조절/", nextResizeTargetPath("쇼핑", taken))
+    }
+
+    @Test
+    fun resizeTargetPathDoesNotDoubleTheSuffix() {
+        assertEquals("여행_용량조절", resizeAlbumFolderBase("여행_용량조절"))
+        assertEquals(
+            "Pictures/PhotoEditor/Upload/여행_용량조절/",
+            nextResizeTargetPath("여행_용량조절", mutableSetOf())
+        )
     }
 
     @Test
@@ -213,6 +224,6 @@ class PhotoCompressionTest {
             "Pictures/PhotoEditor/Upload/용량 조절/",
             nextResizeTargetPath("   ", mutableSetOf())
         )
-        assertEquals("Pictures/PhotoEditor/Upload/ab/", nextResizeTargetPath("a/b", mutableSetOf()))
+        assertEquals("Pictures/PhotoEditor/Upload/ab_용량조절/", nextResizeTargetPath("a/b", mutableSetOf()))
     }
 }

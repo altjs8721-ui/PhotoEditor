@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.window.OnBackInvokedCallback
@@ -134,9 +136,26 @@ internal fun SystemBackHandler(enabled: Boolean, onBack: () -> Unit) {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         ) {
             val dispatcher = activity.onBackInvokedDispatcher
+            val mainHandler = Handler(Looper.getMainLooper())
+            val decorView = activity.window?.decorView
             // 일반 OnBackInvokedCallback(OnBackAnimationCallback 아님)이라 3버튼 뒤로가기에서도
             // 진행 상태와 상관없이 onBackInvoked()가 불린다.
-            val callback = OnBackInvokedCallback { invokeBackOnce(currentOnBack) }
+            val callback = OnBackInvokedCallback {
+                // 이 콜백은 플랫폼 입력 단계(NativePreImeInputStage) 안에서 동기 호출된다(API 36 실기기 확인).
+                // 여기서 곧바로 상태만 바꾸면 화면이 다음 입력까지 그려지지 않을 수 있으므로,
+                // 메인 Looper의 일반 UI 메시지로 넘긴 뒤 그 안에서 상태를 바꾸고
+                // 스냅샷 적용 알림과 다음 VSync 무효화를 함께 요청한다.
+                val accepted = schedulePlatformBack(
+                    gate = systemBackPressGate,
+                    post = { block -> mainHandler.post(block) },
+                    onBack = currentOnBack,
+                    afterStateChange = {
+                        Snapshot.sendApplyNotifications()
+                        decorView?.postInvalidateOnAnimation()
+                    }
+                )
+                if (!accepted) Log.d("PhotoEditorBack", "중복 뒤로가기 무시(같은 입력이 두 번 도착)")
+            }
             dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
             onDispose { dispatcher.unregisterOnBackInvokedCallback(callback) }
         } else {
@@ -146,11 +165,36 @@ internal fun SystemBackHandler(enabled: Boolean, onBack: () -> Unit) {
 }
 
 /**
- * 뒤로가기 한 번을 실제로 실행한다.
+ * 플랫폼 뒤로가기 콜백 한 번을 [post](메인 Looper의 다음 UI 메시지)로 넘겨 실행한다.
+ *
+ * - 중복 문([gate])은 콜백이 불린 그 자리에서 확인하므로 같은 입력의 두 번째 도달은 post조차 되지 않는다.
+ * - [onBack]이 끝나면 [afterStateChange]에서 Compose 스냅샷 적용 알림과 다음 VSync 무효화를 요청해,
+ *   입력 단계 밖 일반 메시지에서 바꾼 상태가 바로 다음 프레임에 그려지게 한다.
+ *
+ * @return 이번 뒤로가기를 실행 예약했으면 true, 중복이라 버렸으면 false.
+ */
+internal fun schedulePlatformBack(
+    gate: BackPressGate,
+    post: (() -> Unit) -> Unit,
+    onBack: () -> Unit,
+    afterStateChange: () -> Unit
+): Boolean {
+    if (!gate.tryEnter()) return false
+    post {
+        try {
+            onBack()
+        } finally {
+            afterStateChange()
+        }
+    }
+    return true
+}
+
+/**
+ * 뒤로가기 한 번을 실제로 실행한다(API 32 이하 Compose BackHandler 경로).
  *
  * - 같은 입력이 두 경로로 중복 도착하면 두 번째는 버린다([systemBackPressGate]).
- * - 상태를 바꾼 뒤 곧바로 Compose 스냅샷 적용 알림을 보내, 플랫폼 입력 단계에서 불려도
- *   다음 프레임에 반드시 다시 그려지게 한다.
+ * - 상태를 바꾼 뒤 곧바로 Compose 스냅샷 적용 알림을 보낸다.
  */
 internal fun invokeBackOnce(onBack: () -> Unit, gate: BackPressGate = systemBackPressGate) {
     if (!gate.tryEnter()) {

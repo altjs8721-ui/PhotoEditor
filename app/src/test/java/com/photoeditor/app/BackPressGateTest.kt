@@ -79,13 +79,19 @@ class BackPressGateTest {
     fun backInvocationGoesThroughTheGateAndFlushesComposeState() {
         // SystemBackHandler는 뒤로가기를 BackPressGate를 거쳐 실행하고, 상태를 바꾼 뒤
         // Snapshot.sendApplyNotifications()로 즉시 반영을 알린다.
+        // PLATFORM 경로는 콜백 안에서 바로 실행하지 않고 schedulePlatformBack(게이트)으로
+        // 메인 Looper의 다음 UI 메시지에 넘긴다(입력 단계 밖에서 상태 변경 + 다음 프레임 요청).
         val script = SystemBackHandlerSources.combined()
         assertTrue(
-            "PLATFORM 경로가 invokeBackOnce(게이트)를 거쳐야 한다",
-            Regex("""OnBackInvokedCallback\s*\{\s*invokeBackOnce\(currentOnBack\)\s*}""").containsMatchIn(script)
+            "PLATFORM 경로가 schedulePlatformBack(게이트)을 거쳐야 한다",
+            Regex("""OnBackInvokedCallback\s*\{[^}]*schedulePlatformBack\(""").containsMatchIn(script)
         )
         assertTrue(
-            "invokeBackOnce가 게이트를 확인해야 한다",
+            "PLATFORM 경로가 전역 게이트(systemBackPressGate)를 넘겨야 한다",
+            Regex("""schedulePlatformBack\(\s*gate\s*=\s*systemBackPressGate""").containsMatchIn(script)
+        )
+        assertTrue(
+            "schedulePlatformBack이 게이트를 확인해야 한다",
             Regex("""if\s*\(!gate\.tryEnter\(\)\)""").containsMatchIn(script)
         )
         assertTrue(

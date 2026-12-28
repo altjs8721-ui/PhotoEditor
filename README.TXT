@@ -4402,3 +4402,68 @@ AlbumPhotoViewer에서 사진 정보(앨범명 / 해상도·용량)가 Horizonta
 3) 2번째 누름이 0.4초 안에 너무 빠르면 같은 누름으로 보고 무시됨(400ms 뒤부터 새 누름으로 처리)
 4) 실패 시 `adb logcat -s PhotoEditorBack` 로그 확인:
    "viewer back: close viewer" / "back: viewer=… screen=…" / "중복 뒤로가기 무시"
+
+================================================================================
+2026-12-28 — 사진 뷰어 뒤로가기 post·프레임 강제갱신 (입력 단계 밖에서 실행)
+================================================================================
+
+1) 실기기에서 확인한 것 (API 36 Samsung)
+
+- 진단판(`diag-back` bbcf1c5, 5:48 설치)은 뷰어에서 `◁` 한 번에 70ms 만에 앨범 사진 목록으로,
+  한 번 더에 12ms 만에 편집 앨범 목록으로 돌아와 완벽하게 동작했다.
+  진단 로그: `CB:VIEWER` → `ACTION:CLOSE_VIEWER` → `UNREG:VIEWER` → `REG:OUTER(scr=albumPhotos)`.
+- 정상판(`main` 2cb4625, 5:51 설치)은 같은 기기에서 다시 실패했다(진단 오버레이만 뺀 차이).
+- 두 판의 차이는 진단판이 `OnBackInvokedCallback` 안에서 진단용 Compose 상태
+  (`BackDiagLog`: `mutableStateListOf`)를 함께 바꿔 프레임 갱신을 강제로 깨웠다는 것뿐이었다.
+
+2) 원인과 수정
+
+- 원인: `OnBackInvokedCallback.onBackInvoked()`는 API 36에서 플랫폼 입력 단계
+  (`ViewRootImpl.NativePreImeInputStage`) 안에서 동기 호출된다. 정상판은 그 자리에서
+  `showAlbumPhotoViewer = false`만 바꾸고 `Snapshot.sendApplyNotifications()`를 불렀는데,
+  입력 단계 안이라 화면 갱신이 다음 입력까지 미뤄졌다(진단판은 오버레이 상태 쓰기가
+  프레임을 깨워서 동작했다).
+- 수정 — `SystemBackHandler.kt`의 PLATFORM 경로 재구성(진단 오버레이·진단 코드 0줄):
+  - `OnBackInvokedCallback`은 곧바로 `onBack()`을 부르지 않는다. `schedulePlatformBack()`이
+    `BackPressGate.tryEnter()`(400ms 중복 창)를 콜백 자리에서 확인한 뒤,
+    `Handler(Looper.getMainLooper()).post`로 메인 Looper의 다음 일반 UI 메시지에 실행을 넘긴다.
+  - post된 메시지 안에서 `onBack()`을 실행하고, 이어서 `Snapshot.sendApplyNotifications()`와
+    `activity.window.decorView.postInvalidateOnAnimation()`을 호출해 다음 VSync 프레임에
+    리컴포지션과 다시 그리기가 반드시 일어나게 한다(예외가 나도 `finally`로 요청).
+  - 같은 입력의 두 번째 콜백은 게이트에서 버려 post조차 되지 않는다.
+  - API 32 이하 Compose `BackHandler` 경로(`invokeBackOnce`)는 그대로 둔다.
+  - `MainActivity.kt`는 변경 없음(오버레이·진단 코드 없음).
+
+3) 수정 파일
+
+- app/src/main/java/com/photoeditor/app/SystemBackHandler.kt — `Handler(Looper.getMainLooper()).post`
+  기반 PLATFORM 콜백, `schedulePlatformBack()` 추가, `decorView.postInvalidateOnAnimation()` 요청.
+- app/src/test/java/com/photoeditor/app/PlatformBackPostTest.kt — 신규 6건
+  (콜백 안에서는 post만·post 실행 순서 onBack→프레임 요청, 400ms 중복은 post조차 안 함,
+  400ms 뒤 새 누름 재예약, onBack 예외에도 프레임 요청, 메인 Looper post·postInvalidateOnAnimation·
+  sendApplyNotifications 소스 가드, 진단 코드(`BackDiag`/`PE diag`) 미잔존 가드)
+- app/src/test/java/com/photoeditor/app/BackPressGateTest.kt — 소스 가드를 새 `schedulePlatformBack`
+  구조에 맞게 갱신(기존 8건 유지)
+- README.TXT — 이 기록
+
+4) 검증 (2026-12-28, 이 작업 환경)
+
+- JAVA_HOME=/workspace/.gradle/jdks/eclipse_adoptium-25-amd64-linux.2
+  ANDROID_HOME=/workspace/tools/android-sdk GRADLE_USER_HOME=/workspace/.gradle
+  sh gradlew testDebugUnitTest --max-workers=1 -Pandroid.builder.sdkDownload=false --offline
+  → BUILD SUCCESSFUL. 38개 클래스 453건, 실패 0(신규 6건 포함).
+- sh gradlew assembleDebug --max-workers=1 -Pandroid.builder.sdkDownload=false --offline
+  → BUILD SUCCESSFUL. app/build/outputs/apk/debug/app-debug.apk (40,200,724 bytes)
+  SHA-256 e00c100c25144c6cd3dd7bb3e4578fae051dd1b9e1b82ce50fca226fd23fa722,
+  targetSdkVersion=37, enableOnBackInvokedCallback=true, testOnly 없음,
+  dex에 BackDiag/PE diag 문자열 없음, 서명 CN=Android Debug
+  SHA-256 08a3fca30a7c02a870f608021d41f4014ed37acbc08ea5793a72a3b146d04a03
+  (직전 APK와 동일 키 → 덮어쓰기 업데이트 가능).
+
+5) 실기기(갤럭시) 확인 항목
+
+1) 사진 뷰어에서 `◁` 한 번 → 앨범 사진 목록(albumPhotos)으로 바로 돌아오는지(첫 누름이 씹히지 않는지)
+2) 사진 뷰어에서 `◁` 한 번 더 → 편집한 사진(앨범 목록)으로 한 단계씩 내려가는지
+3) 편집 화면·휴지통·백업 등 다른 화면에서도 뒤로가기가 한 번에 한 단계씩 동작하는지
+4) 실패 시 `adb logcat -s PhotoEditorBack` 로그 확인: "viewer back: close viewer" /
+   "back: viewer=… screen=…" / "중복 뒤로가기 무시"

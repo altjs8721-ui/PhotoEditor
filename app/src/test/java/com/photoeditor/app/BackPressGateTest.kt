@@ -82,7 +82,7 @@ class BackPressGateTest {
         val script = SystemBackHandlerSources.combined()
         assertTrue(
             "PLATFORM 경로가 invokeBackOnce(게이트)를 거쳐야 한다",
-            Regex("""OnBackInvokedCallback\s*\{\s*invokeBackOnce\(currentOnBack\)\s*}""").containsMatchIn(script)
+            Regex("""OnBackInvokedCallback\s*\{[^}]*invokeBackOnce\(currentOnBack\)\s*}""").containsMatchIn(script)
         )
         assertTrue(
             "invokeBackOnce가 게이트를 확인해야 한다",
@@ -101,15 +101,15 @@ class BackPressGateTest {
         val main = MainActivitySources.text()
         assertTrue(
             "화면 핸들러는 뷰어가 떠 있는 동안 꺼져 있어야 한다",
-            main.contains("SystemBackHandler(enabled = !inEditor && !showAlbumPhotoViewer && screen != \"home\")")
+            Regex("""SystemBackHandler\(\s*enabled = !inEditor && !showAlbumPhotoViewer && screen != "home"[^)]*\)""").containsMatchIn(main)
         )
         val viewerBlock = main.substringAfter("private fun AlbumPhotoViewer(")
             .substringBefore("// 비율 카드의 항목 이름")
         assertTrue(
             "AlbumPhotoViewer가 자기 SystemBackHandler를 가져야 한다",
-            Regex("""SystemBackHandler\(enabled = true\)\s*\{[^}]*onClose\(\)""").containsMatchIn(viewerBlock)
+            Regex("""SystemBackHandler\(enabled = true[^)]*\)\s*\{[^}]*onClose\(\)""").containsMatchIn(viewerBlock)
         )
-        val viewerHandler = Regex("""SystemBackHandler\(enabled = true\)\s*\{[^}]*}""").find(viewerBlock)?.value
+        val viewerHandler = Regex("""SystemBackHandler\(enabled = true[^)]*\)\s*\{[^}]*}""").find(viewerBlock)?.value
             ?: error("AlbumPhotoViewer 안에서 SystemBackHandler를 찾지 못했습니다")
         assertTrue("뷰어의 뒤로가기 핸들러는 onClose()만 불러야 한다", viewerHandler.contains("onClose()"))
         assertFalse(

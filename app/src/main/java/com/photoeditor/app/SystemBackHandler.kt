@@ -119,7 +119,12 @@ internal fun findHostActivity(context: Context): Activity? {
  * - API 32 이하 : Compose `BackHandler`(onBackPressed 경로).
  */
 @Composable
-internal fun SystemBackHandler(enabled: Boolean, onBack: () -> Unit) {
+internal fun SystemBackHandler(
+    enabled: Boolean,
+    diagTag: String = "OTHER",
+    diagDetail: String = "",
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
     val activity = remember(context) { findHostActivity(context) }
     val currentOnBack by rememberUpdatedState(onBack)
@@ -136,9 +141,17 @@ internal fun SystemBackHandler(enabled: Boolean, onBack: () -> Unit) {
             val dispatcher = activity.onBackInvokedDispatcher
             // 일반 OnBackInvokedCallback(OnBackAnimationCallback 아님)이라 3버튼 뒤로가기에서도
             // 진행 상태와 상관없이 onBackInvoked()가 불린다.
-            val callback = OnBackInvokedCallback { invokeBackOnce(currentOnBack) }
+            val detail = if (diagDetail.isNotEmpty()) "($diagDetail)" else ""
+            val callback = OnBackInvokedCallback {
+                BackDiagLog.add("CB:$diagTag", "el=" + SystemClock.uptimeMillis() + "ms")
+                invokeBackOnce(currentOnBack)
+            }
             dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
-            onDispose { dispatcher.unregisterOnBackInvokedCallback(callback) }
+            BackDiagLog.add("REG:$diagTag$detail")
+            onDispose {
+                BackDiagLog.add("UNREG:$diagTag")
+                dispatcher.unregisterOnBackInvokedCallback(callback)
+            }
         } else {
             onDispose {}
         }
@@ -155,6 +168,7 @@ internal fun SystemBackHandler(enabled: Boolean, onBack: () -> Unit) {
 internal fun invokeBackOnce(onBack: () -> Unit, gate: BackPressGate = systemBackPressGate) {
     if (!gate.tryEnter()) {
         Log.d("PhotoEditorBack", "중복 뒤로가기 무시(같은 입력이 두 번 도착)")
+        BackDiagLog.add("GATE_DROP")
         return
     }
     onBack()

@@ -611,9 +611,29 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             PhotoEditorTheme(darkTheme = false) {
-                PhotoEditorApp()
+                Box(Modifier.fillMaxSize()) {
+                    PhotoEditorApp()
+                    BackDiagOverlay()
+                }
             }
         }
+    }
+
+    // 임시 진단(pe diag1): 관찰만 하고 소비는 하지 않는다. 반환값은 원래 그대로 super.
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK) {
+            when (event.action) {
+                android.view.KeyEvent.ACTION_DOWN -> BackDiagLog.add("KEY:BACK_DOWN")
+                android.view.KeyEvent.ACTION_UP -> BackDiagLog.add("KEY:BACK_UP")
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        BackDiagLog.add("ON_BACK_PRESSED")
+        super.onBackPressed()
     }
 }
 
@@ -2498,7 +2518,7 @@ private fun PhotoEditorApp() {
         }
     }
     // 편집 화면 뒤로가기: 변경 사항에 따라 바로 나가거나 종료 확인 팝업을 띄운다.
-    SystemBackHandler(enabled = inEditor) {
+    SystemBackHandler(enabled = inEditor, diagTag = "EDITOR") {
         when (editorExitAction(editorDirty, editorSaving)) {
             EditorExitAction.EXIT -> exitEditorAndRefresh()
             EditorExitAction.CONFIRM -> showExitDialog = true
@@ -2513,30 +2533,45 @@ private fun PhotoEditorApp() {
     // 따로 단다(AlbumPhotoViewer 안의 SystemBackHandler). 그래서 뷰어 화면에서는 무슨 일이 있어도
     // "뷰어 닫기" 한 단계만 실행되고, 같은 입력이 두 번 도착해도 앨범 목록 나가기까지 연달아
     // 실행되지 않는다(2026-12-28 실기기 영상: ◁ 한 번에 뷰어→앨범 목록으로 두 단계가 튀었음).
-    SystemBackHandler(enabled = !inEditor && !showAlbumPhotoViewer && screen != "home") {
+    SystemBackHandler(
+        enabled = !inEditor && !showAlbumPhotoViewer && screen != "home",
+        diagTag = "OUTER",
+        diagDetail = "scr=$screen"
+    ) {
         // 실기기 재확인용 진단 로그(한 줄): 뒤로가기 한 번이 어떤 상태로 들어오는지 logcat에서 본다.
         // `adb logcat -s PhotoEditorBack`
         android.util.Log.d("PhotoEditorBack", "back: viewer=$showAlbumPhotoViewer screen=$screen selected=${albumSelectedUris.size}")
         when (albumBackStep(showAlbumPhotoViewer, hasSelection = hasScreenSelection())) {
             AlbumBackStep.CLOSE_VIEWER -> {
+                BackDiagLog.add("ACTION:CLOSE_VIEWER", "via=OUTER")
                 showAlbumPhotoViewer = false
                 return@SystemBackHandler
             }
             AlbumBackStep.CLEAR_SELECTION -> {
+                BackDiagLog.add("ACTION:CLEAR_SEL")
                 clearSelectionStep()
                 return@SystemBackHandler
             }
             AlbumBackStep.LEAVE_SCREEN -> Unit
         }
         if (screen == "trashAlbumPhotos") selectedTrashUris.clear()
-        screen = screenAfterBack(
+        val oldDiagScreen = screen
+        val newDiagScreen = screenAfterBack(
             screen = screen,
             activeAlbumPath = activeAlbum?.relativePath,
             restoredOriginScreen = restoredOriginScreen,
             hasActiveTrashAlbum = trashedPhotos.any { it.relativePath == activeTrashAlbumPath }
         )
+        BackDiagLog.add("ACTION:LEAVE", "$oldDiagScreen->$newDiagScreen")
+        screen = newDiagScreen
         selected.clear()
         albumSelectedUris.clear()
+    }
+    SideEffect {
+        BackDiagState.screen = screen
+        BackDiagState.viewer = showAlbumPhotoViewer
+        BackDiagState.editor = inEditor
+        BackDiagState.sel = albumSelectedUris.size
     }
 
     if (inEditor) {
@@ -3523,6 +3558,7 @@ private fun PhotoEditorApp() {
                                             } else {
                                                 albumViewerStartIndex = index
                                                 showAlbumPhotoViewer = true
+                                                BackDiagLog.add("OPEN_VIEWER", "idx=$index scr=$screen")
                                             }
                                         },
                                         modifier = Modifier.weight(1f).fillMaxWidth()
@@ -3740,6 +3776,7 @@ private fun PhotoEditorApp() {
                 onClose = { showAlbumPhotoViewer = false },
                 onAlbumEmpty = {
                     // 남은 사진이 없으면 앨범 상세 대신 앨범 목록으로 돌아간다.
+                    BackDiagLog.add("ACTION:ALBUM_EMPTY")
                     showAlbumPhotoViewer = false
                     screen = if (viewerAlbum.relativePath.startsWith("${Environment.DIRECTORY_PICTURES}/PhotoEditor/Upload/")) "uploadAlbums" else "editAlbums"
                 },
@@ -5801,8 +5838,9 @@ private fun AlbumPhotoViewer(
     // 화면(screen)은 건드리지 않는다. 뷰어가 떠 있는 동안 바깥 화면 핸들러는 꺼져 있으므로,
     // 같은 입력이 두 번 도착해도 앨범 목록 나가기까지 연달아 실행되지 않는다.
     // (`albumBackStep(showAlbumPhotoViewer = true, …)` = CLOSE_VIEWER와 같은 규칙)
-    SystemBackHandler(enabled = true) {
+    SystemBackHandler(enabled = true, diagTag = "VIEWER") {
         android.util.Log.d("PhotoEditorBack", "viewer back: close viewer")
+        BackDiagLog.add("ACTION:CLOSE_VIEWER", "via=VIEWER")
         onClose()
     }
 

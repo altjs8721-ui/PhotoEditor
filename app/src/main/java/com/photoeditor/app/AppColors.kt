@@ -30,3 +30,6 @@ internal val Brass = Color(0xFF8C7A52)
 
 /** 삭제처럼 되돌리기 어려운 동작의 글자·아이콘(차분한 벽돌색). */
 internal val Danger = Color(0xFFC65C5C)
+
+/** 썸네일 오른쪽 아래 즐겨찾기 하트 배지의 코랄 면채움색. */
+internal val FavoriteCoral = Color(0xFFF28B7E)

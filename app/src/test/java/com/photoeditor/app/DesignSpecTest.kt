@@ -1,7 +1,9 @@
 package com.photoeditor.app
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -69,5 +71,18 @@ class DesignSpecTest {
         assertEquals(12f, SELECTION_BAR_CORNER_DP, 0f)
         assertEquals(5.4f, SELECTION_BAR_RESTORE_WEIGHT, 0f)
         assertEquals(1.25f, SELECTION_BAR_DELETE_WEIGHT, 0f)
+    }
+
+    @Test
+    fun favoriteBadgeIsCoralHeartWithSubtleDarkShadow() {
+        // 썸네일 우하단 즐겨찾기 배지: 흰 원 없이 20dp 코랄(#F28B7E) 하트 + alpha 0.5 그림자 1dp.
+        assertEquals(20f, FAVORITE_BADGE_SIZE_DP, 0f)
+        assertEquals(4f, FAVORITE_BADGE_CORNER_PADDING_DP, 0f)
+        assertEquals(1f, FAVORITE_BADGE_SHADOW_OFFSET_DP, 0f)
+        assertEquals(0.5f, FAVORITE_BADGE_SHADOW_ALPHA, 0f)
+        assertTrue(FAVORITE_BADGE_SHADOW_ALPHA in 0.45f..0.55f)
+        assertEquals(Color(0xFFF28B7E), FavoriteCoral)
+        // 얇은 같은 색 stroke: 면채움을 해치지 않을 만큼 가늘다.
+        assertTrue(FAVORITE_BADGE_FILL_STROKE <= 1f)
     }
 }

@@ -4207,3 +4207,56 @@ AlbumPhotoViewer에서 사진 정보(앨범명 / 해상도·용량)가 Horizonta
 10) 홈 갤러리 사진 보기 카드: 사진이 16장 미만일 때 왼쪽 위부터 채워지고 마지막 줄이 왼쪽 정렬인지
 11) 6개 화면의 하단 선택 바가 흰 카드 하나 + 세로 구분선 + 아이콘 위·글자 아래 64dp·곡률 12dp인지,
     "N개 선택됨"이 사진 위에 겹치지 않는지, 휴지통 바는 복원 넓게/영구 삭제 좁게(빨간 아이콘·글자만)인지
+
+================================================================================
+2026-12-28 — 썸네일 즐겨찾기 배지 교체 (Lucide 코랄 하트, 흰 원 제거)
+================================================================================
+
+1) 바뀐 것 (이번 작업은 이 1건만)
+
+- 사진 썸네일 오른쪽 아래 즐겨찾기 배지: 반투명 흰 원(Circle) 배경을 완전히 빼고,
+  사용자가 보내준 Lucide heart path 그대로(24x24 viewport, viewportWidth/Height=24)
+  코랄 면채움(#F28B7E) 하트만 그린다.
+  path: M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5
+        c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5
+- 끝을 부드럽게 하려고 같은 코랄색의 아주 얇은 stroke(viewport 기준 0.75)만 둔다(선 없는 면채움 느낌).
+- 밝은 잎·어두운 화분 위 모두에서 보이도록 같은 하트 모양의 반투명 검정 레이어(alpha 0.5)를
+  1dp 아래에 깐 그림자만 살짝 넣는다.
+- 크기/여백: 20dp, 썸네일 모서리에서 4dp(기존 원형 배지 자리 그대로).
+- 하단 선택 바의 `♡ 즐겨찾기`(heart)와 크게 보기 우상단 하트 토글(heart-filled)은 바꾸지 않았다.
+- 갤러리·홈 갤러리·앨범 사진 목록이 모두 같은 BentoPhotoTile/FavoriteThumbnailBadge 하나를 쓰므로
+  썸네일 즐겨찾기 배지는 앱 전체에서 같은 모양으로 보인다.
+- 다른 화면·기능·OS 휴지통 팝업 권한 등은 건드리지 않았다.
+
+2) 수정 파일
+
+- app/src/main/java/com/photoeditor/app/MainActivity.kt — BentoPhotoTile 흰 원 배지 제거,
+  FavoriteThumbnailBadge(코랄 면채움 하트 + 반투명 검정 그림자 레이어) 추가
+- app/src/main/java/com/photoeditor/app/LucideIcons.kt — "heart-badge"(사용자가 준 Lucide heart path
+  원문 그대로) 추가, filledIcons에 포함(면채움). 기존 heart/heart-filled는 그대로.
+- app/src/main/java/com/photoeditor/app/AppColors.kt — FavoriteCoral = Color(0xFFF28B7E)
+- app/src/main/java/com/photoeditor/app/DesignSpec.kt — 배지 규격 상수
+  (20dp, 여백 4dp, 그림자 오프셋 1dp, alpha 0.5, 면 stroke 0.75, 그림자 stroke 1)
+- app/src/test/java/com/photoeditor/app/LucideIconsTest.kt — heart-badge 경로 원문·1 path 확인,
+  heart/heart-filled 유지 확인
+- app/src/test/java/com/photoeditor/app/DesignSpecTest.kt — 코랄 #F28B7E·그림자 alpha·오프셋 확인
+- README.TXT — 이 기록
+
+3) 검증 (2026-12-28, 이 작업 환경)
+
+- JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 ANDROID_HOME=/workspace/tools/android-sdk
+  GRADLE_USER_HOME=/workspace/.gradle sh gradlew testDebugUnitTest --max-workers=1
+  -Pandroid.builder.sdkDownload=false --offline
+  → BUILD SUCCESSFUL. 35개 클래스 429건, 실패 0(신규 2건 포함).
+- sh gradlew assembleDebug --max-workers=1 -Pandroid.builder.sdkDownload=false --offline
+  → BUILD SUCCESSFUL. app/build/outputs/apk/debug/app-debug.apk (40,182,096 bytes)
+  SHA-256 5e6144fd9131961f6d892594b5cb2bc98e395b1f84c4f7c2360e605501af7c93
+  testOnly 없음, 서명 CN=Android Debug SHA-256 08a3fca3…46d04a03
+  → 직전 a13cafa / temp-apk a2f6e5a APK와 같은 키라 기존 앱을 지우지 않고 덮어쓰기 업데이트 가능.
+
+4) 실기기(갤럭시) 확인 항목
+
+1) 즐겨찾기한 사진 썸네일 오른쪽 아래: 흰 원 배경 없이 코랄(#F28B7E) 면채움 하트만 보이는지
+2) 밝은 잎·어두운 화분 위에서 하트 윤곽이 잘 보이고 아래에 은은한 검정 그림자가 살짝 있는지
+3) 하단 선택 바 `♡ 즐겨찾기`와 크게 보기 우상단 하트는 예전 모양 그대로인지
+4) 갤러리·홈 갤러리·앨범 사진 목록의 썸네일 배지가 모두 같은 모양인지

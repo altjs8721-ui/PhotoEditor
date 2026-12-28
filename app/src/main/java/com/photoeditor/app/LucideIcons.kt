@@ -240,7 +240,12 @@ internal val LUCIDE_SVG_PATHS: Map<String, List<String>> = mapOf(
         "m8.59 13.51 6.83 3.98",
         "m15.41 6.51-6.82 3.98"
     ),
-    // heart: 즐겨찾기 빈 하트. 공식 Lucide 원문 그대로
+    // heart-badge: 썸네일 오른쪽 아래 즐겨찾기 배지용 하트. 장미선 님이 보내준 Lucide heart path 원문 그대로
+    // (24x24 viewport). filledIcons라 면을 채워 그리고, 배지에서는 같은 색 얇은 stroke로 끝을 부드럽게 한다.
+    "heart-badge" to listOf(
+        "M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5"
+    ),
+    // heart: 즐겨찾기 빈 하트. 공식 Lucide 원문 그대로(하단 선택 바 전용 — 모양 유지)
     "heart" to listOf(
         "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"
     ),
@@ -282,7 +287,7 @@ internal val LUCIDE_SVG_PATHS: Map<String, List<String>> = mapOf(
 
 object LucideIcons {
     // 경로를 선 대신 채워 그리는 아이콘(둘레선도 같은 색으로 둔다).
-    private val filledIcons = setOf("heart-filled")
+    private val filledIcons = setOf("heart-filled", "heart-badge")
 
     // 화면에서 부르는 이름 → 공식 Lucide 이름.
     // 편집도구의 "rotate"(회전)는 공식 rotate-ccw 원문을 그대로 쓴다.

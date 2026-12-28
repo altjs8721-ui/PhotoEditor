@@ -5424,15 +5424,11 @@ private fun BentoPhotoTile(
         bitmap?.let {
             Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
-        // 즐겨찾기된 사진은 썸네일 오른쪽 아래에 작은 하트 배지를 단다(선택 번호 배지는 위쪽).
+        // 즐겨찾기된 사진은 썸네일 오른쪽 아래에 코랄 하트 배지를 단다(선택 번호 배지는 위쪽).
         if (favorite) {
-            Box(
-                Modifier.align(Alignment.BottomEnd).padding(4.dp).size(18.dp)
-                    .clip(CircleShape).background(Color.White.copy(alpha = 0.9f)),
-                contentAlignment = Alignment.Center
-            ) {
-                LucideIcon("heart-filled", Modifier.size(11.dp), color = Danger)
-            }
+            FavoriteThumbnailBadge(
+                Modifier.align(Alignment.BottomEnd).padding(FAVORITE_BADGE_CORNER_PADDING_DP.dp)
+            )
         }
         if (selectedNumber != null) {
             Box(Modifier.matchParentSize().background(Accent.copy(alpha = 0.26f)))
@@ -5449,6 +5445,33 @@ private fun BentoPhotoTile(
                 )
             }
         }
+    }
+}
+
+/**
+ * 썸네일 오른쪽 아래 즐겨찾기 배지.
+ *
+ * 반투명 흰 원 배경 없이 Lucide `heart` 실루엣("heart-badge")을 코랄 [FavoriteCoral] 면채움으로 그린다.
+ * 같은 모양의 반투명 검정 레이어를 1dp 아래에 깔아 밝은 잎·어두운 화분 위 모두에서 윤곽이
+ * 은은하게 떠 보이게 한다.
+ */
+@Composable
+private fun FavoriteThumbnailBadge(modifier: Modifier = Modifier) {
+    Box(modifier.size(FAVORITE_BADGE_SIZE_DP.dp)) {
+        // 은은한 어두운 그림자 레이어(반투명 검정 오프셋).
+        LucideIcon(
+            "heart-badge",
+            Modifier.matchParentSize().offset(y = FAVORITE_BADGE_SHADOW_OFFSET_DP.dp),
+            color = Color.Black.copy(alpha = FAVORITE_BADGE_SHADOW_ALPHA),
+            strokeWidth = FAVORITE_BADGE_SHADOW_STROKE
+        )
+        // 선·원 배경 없는 코랄 면채움. 같은 색 아주 얇은 stroke로 끝만 부드럽게 지운다.
+        LucideIcon(
+            "heart-badge",
+            Modifier.matchParentSize(),
+            color = FavoriteCoral,
+            strokeWidth = FAVORITE_BADGE_FILL_STROKE
+        )
     }
 }
 

@@ -149,3 +149,29 @@ internal const val FAST_SCROLLBAR_FADE_IN_MS = 140
 
 /** 핸들이 사라지는 시간(ms). */
 internal const val FAST_SCROLLBAR_FADE_OUT_MS = 320
+
+/**
+ * 썸네일 오른쪽 아래 즐겨찾기 배지 규격.
+ *
+ * 흰 원 배경 없이 Lucide heart 실루엣을 코랄([FavoriteCoral]) 면채움으로 그린다.
+ * 밝은 잎·어두운 화분 위 모두에서 보이도록 같은 하트 모양의 반투명 검정 그림자 레이어를
+ * 아래로 [FAVORITE_BADGE_SHADOW_OFFSET_DP]dp 내려 깐다(투명도 [FAVORITE_BADGE_SHADOW_ALPHA]).
+ */
+
+/** 즐겨찾기 하트 배지 크기(dp). */
+internal const val FAVORITE_BADGE_SIZE_DP = 20f
+
+/** 썸네일 모서리에서 배지까지의 여백(dp). */
+internal const val FAVORITE_BADGE_CORNER_PADDING_DP = 4f
+
+/** 배지 뒤 검정 그림자 레이어의 아래쪽 오프셋(dp). */
+internal const val FAVORITE_BADGE_SHADOW_OFFSET_DP = 1f
+
+/** 배지 뒤 검정 그림자 레이어의 투명도(0.45~0.55 범위의 은은한 그림자). */
+internal const val FAVORITE_BADGE_SHADOW_ALPHA = 0.5f
+
+/** 코랄 면채움 하트 끝을 부드럽게 하는 같은 색 얇은 stroke 두께(24 viewport 기준). */
+internal const val FAVORITE_BADGE_FILL_STROKE = 0.75f
+
+/** 그림자 레이어의 stroke 두께(24 viewport 기준). */
+internal const val FAVORITE_BADGE_SHADOW_STROKE = 1f

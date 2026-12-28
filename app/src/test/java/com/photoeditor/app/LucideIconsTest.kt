@@ -271,6 +271,26 @@ class LucideIconsTest {
     }
 
     @Test
+    fun favoriteBadgeHeartUsesTheGivenLucidePathAndLeavesSelectionBarHeartUnchanged() {
+        // 썸네일 오른쪽 아래 즐겨찾기 배지: 장미선 님이 준 Lucide heart path 원문 그대로 채운다.
+        assertTrue(LucideIcons.has("heart-badge"))
+        assertEquals(
+            listOf(
+                "M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5"
+            ),
+            LUCIDE_SVG_PATHS.getValue("heart-badge")
+        )
+        val badgeVector = LucideIcons.get("heart-badge")!!
+        assertEquals(1, badgeVector.root.size)
+        // 하단 선택 바의 빈 하트(heart)와 크게 보기 토글(heart-filled)은 모양을 바꾸지 않는다.
+        assertEquals(
+            "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z",
+            LUCIDE_SVG_PATHS.getValue("heart")[0]
+        )
+        assertEquals(LUCIDE_SVG_PATHS.getValue("heart"), LUCIDE_SVG_PATHS.getValue("heart-filled"))
+    }
+
+    @Test
     fun tagCogKeepsTheGivenSvgPathsVerbatim() {
         // 사용자가 준 Lucide tag-cog SVG의 path 원문 그대로(원 두 개는 circle → path 규칙으로 옮김)
         assertEquals(

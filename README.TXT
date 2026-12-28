@@ -4336,3 +4336,69 @@ AlbumPhotoViewer에서 사진 정보(앨범명 / 해상도·용량)가 Horizonta
 5) 편집 화면에서 뒤로가기: 변경 없으면 바로 나가고, 변경 있으면 "편집 모드를 종료할까요?" 팝업,
    저장 중이면 안내 문구가 뜨는지
 6) 홈 화면에서 뒤로가기: 앱 홈 애니메이션/종료로 빠지는지
+
+================================================================================
+2026-12-28 — 사진 뷰어 뒤로가기 2단계 튐 수정 (한 입력=한 단계, 뷰어가 자기 뒤로가기 소유)
+================================================================================
+
+1) 실기기 영상에서 확인한 것 (10bac7c 설치 후)
+
+- 화면 녹화(8.08초, 190프레임)를 프레임 단위로 다시 쟀다: 3버튼 `◁` 누름은 **2번**이다
+  (3.58초, 6.17초 — 4fps 격자에서 3번으로 보였던 가운데 한 장은 핀치 줌 애니메이션이었다).
+- 1번째 `◁`(3.58초): 앱 화면이 6.32초까지 픽셀 하나 안 바뀌었다(뷰어 `4 / 128` 그대로).
+- 2번째 `◁`(6.17초): 누른 지 0.16초 뒤(6.33초, 손가락이 떼지기 전) 뷰어를 닫으면서
+  `albumPhotos`(앨범 사진 목록)를 통째로 건너뛰고 `편집한 사진`(editAlbums)으로 바로 그려졌다.
+  앨범 사진 목록 프레임은 한 장도 나오지 않았다.
+- 코드상 `screen = "editAlbums"`은 `screenAfterBack("albumPhotos")`(LEAVE_SCREEN)에서만 나오고,
+  이 단계는 `showAlbumPhotoViewer == false`일 때만 실행된다. 즉 1번째 입력에서 이미
+  CLOSE_VIEWER(`showAlbumPhotoViewer = false`)가 실행됐는데 화면에 그려지지 않았고,
+  2번째 입력이 이미 닫힌 상태를 보고 한 단계를 더 나가 버렸다.
+
+2) 원인과 수정
+
+- 원인: Android 16(API 36, targetSdk 37 + enableOnBackInvokedCallback=true)에서는 3버튼 `◁`
+  한 번이 앱의 뒤로가기 콜백에 두 번 도달한다. ViewRootImpl.NativePreImeInputStage.doOnBackKeyEvent()가
+  KEYCODE_BACK ACTION_UP에서 topCallback.onBackInvoked()를 부른 뒤에도 keyEvent.cancel()만 하고
+  이벤트를 다음 입력 단계로 FORWARD하기 때문이다(Android 14·15는 여기서 끝, Android 17은
+  FINISH_HANDLED). 콜백이 "지금 상태를 읽어 다음 한 단계"를 정하는 구조라 두 번째 도달이
+  뷰어 닫기 다음 단계(앨범 목록 나가기)까지 실행했다.
+- 수정 1 — 뷰어가 자기 뒤로가기를 직접 받는다: AlbumPhotoViewer 안에
+  `SystemBackHandler(enabled = true) { onClose() }`를 두고 onClose는 `showAlbumPhotoViewer = false`만
+  한다(screen은 건드리지 않음). 바깥 화면 핸들러는 `enabled = !inEditor && !showAlbumPhotoViewer && screen != "home"`로
+  뷰어가 떠 있는 동안 꺼 둔다. 같은 입력이 두 번 들어와도 뷰어만 닫고 두 단계를 건너뛸 수 없다.
+- 수정 2 — 한 입력의 중복 도달 합치기: SystemBackHandler.kt에 BackPressGate(기본 400ms 창)를 두고,
+  invokeBackOnce()가 한 번 처리한 뒤 같은 창 안에 또 들어온 뒤로가기를 버린다(로그:
+  `PhotoEditorBack` "중복 뒤로가기 무시"). API 32 이하 BackHandler 경로도 같은 문을 지난다.
+- 수정 3 — 상태 변경 즉시 반영: invokeBackOnce()가 onBack() 뒤에 Snapshot.sendApplyNotifications()를
+  불러, 플랫폼 입력 단계에서 불려도 다음 프레임에 반드시 다시 그리게 한다.
+
+3) 수정 파일
+
+- app/src/main/java/com/photoeditor/app/SystemBackHandler.kt — BackPressGate, systemBackPressGate,
+  invokeBackOnce 추가(게이트 + sendApplyNotifications). PLATFORM·LEGACY 두 경로 모두 적용.
+- app/src/main/java/com/photoeditor/app/MainActivity.kt — 바깥 핸들러 enabled에서 뷰어 제외,
+  AlbumPhotoViewer에 onClose 파라미터와 자체 SystemBackHandler(enabled = true) 추가.
+- app/src/main/java/com/photoeditor/app/AlbumBackNavigation.kt — 헤더 주석을 새 구조로 갱신(로직 동일).
+- app/src/test/java/com/photoeditor/app/BackPressGateTest.kt — 신규 8건
+  (첫 누름 허용, 같은 누름 두 경로 무시, 400ms 뒤 새 누름, 2.6초 뒤 새 누름 허용, reset,
+  기본 창 400ms, invokeBackOnce 게이트·sendApplyNotifications 소스 가드, 뷰어 소유·onClose만·screen 미변경 소스 가드)
+- README.TXT — 이 기록
+
+4) 검증 (2026-12-28, 이 작업 환경)
+
+- JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 ANDROID_HOME=/workspace/tools/android-sdk
+  GRADLE_USER_HOME=/workspace/.gradle sh gradlew testDebugUnitTest --max-workers=1
+  -Pandroid.builder.sdkDownload=false --offline
+  → BUILD SUCCESSFUL. 37개 클래스 447건, 실패 0(신규 8건 포함).
+- sh gradlew assembleDebug --max-workers=1 -Pandroid.builder.sdkDownload=false --offline
+  → BUILD SUCCESSFUL. app/build/outputs/apk/debug/app-debug.apk (40,197,072 bytes)
+  targetSdkVersion=37, enableOnBackInvokedCallback=true, testOnly 없음,
+  서명 CN=Android Debug SHA-256 08a3fca3…46d04a03 (직전 APK와 동일 키 → 덮어쓰기 업데이트 가능).
+
+5) 실기기(갤럭시) 확인 항목
+
+1) 사진 뷰어에서 `◁` 한 번 → 앨범 사진 목록(albumPhotos)으로만 돌아오는지(앨범 목록으로 튀지 않는지)
+2) 사진 뷰어에서 `◁`를 이어서 한 번 더 → 편집한 사진(앨범 목록)으로 한 단계씩 내려가는지
+3) 2번째 누름이 0.4초 안에 너무 빠르면 같은 누름으로 보고 무시됨(400ms 뒤부터 새 누름으로 처리)
+4) 실패 시 `adb logcat -s PhotoEditorBack` 로그 확인:
+   "viewer back: close viewer" / "back: viewer=… screen=…" / "중복 뒤로가기 무시"

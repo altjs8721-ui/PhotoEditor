@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.activity.compose.BackHandler
@@ -12,6 +14,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalContext
 
 /**
@@ -53,6 +56,48 @@ internal fun systemBackMode(sdkInt: Int, enabled: Boolean, hasHostActivity: Bool
 }
 
 /**
+ * 같은 물리적 뒤로가기 한 번이 두 번 이상 들어오는 것을 한 번으로 합치는 문.
+ *
+ * Android 16(API 36)에서는 3버튼 `◁` 한 번이 앱의 뒤로가기 콜백에 두 번 도달한다.
+ * `ViewRootImpl.NativePreImeInputStage.doOnBackKeyEvent()`가 KEYCODE_BACK 의 ACTION_UP 에서
+ * `topCallback.onBackInvoked()`를 부른 뒤에도 `keyEvent.cancel()`만 하고 이벤트를 다음
+ * 입력 단계로 `FORWARD` 하기 때문이다(Android 14·15는 여기서 끝냈고, Android 17은
+ * `FINISH_HANDLED`를 돌려준다). 그래서 한 번 누른 `◁`이 콜백을 두 번 부르고, 콜백이
+ * "지금 상태를 보고 다음 한 단계"를 정하는 구조에서는 뷰어 닫기(1단계)에 이어
+ * 앨범 목록 나가기(2단계)까지 한꺼번에 실행돼 앨범 사진 목록을 통째로 건너뛴다.
+ *
+ * 마지막으로 처리한 뒤 [minIntervalMs] 안에 또 들어온 뒤로가기는 같은 입력의 중복 도착으로
+ * 보고 버린다. 한 번 누른 손가락이 떼어질 때까지(press)의 두 경로(누름·뗌)를 모두 덮는다.
+ */
+internal class BackPressGate(
+    private val minIntervalMs: Long = DEFAULT_MIN_INTERVAL_MS,
+    private val clockMs: () -> Long = { SystemClock.uptimeMillis() }
+) {
+    private var lastAcceptedMs: Long? = null
+
+    /** 이번 뒤로가기를 처리할지 정한다. 받아들이면 시각을 기록하고 true. */
+    fun tryEnter(): Boolean {
+        val now = clockMs()
+        val last = lastAcceptedMs
+        if (last != null && now - last < minIntervalMs) return false
+        lastAcceptedMs = now
+        return true
+    }
+
+    fun reset() {
+        lastAcceptedMs = null
+    }
+
+    companion object {
+        /** 한 번 누른 `◁`의 두 경로(누름·뗌)가 모두 이 안에 들어온다. */
+        const val DEFAULT_MIN_INTERVAL_MS = 400L
+    }
+}
+
+/** 앱 전체에서 하나만 쓰는 뒤로가기 중복 문. */
+internal val systemBackPressGate = BackPressGate()
+
+/**
  * LocalContext에서 실제 Activity를 찾는다(테마 래퍼로 감싸여 있을 수 있다).
  * 뷰어처럼 상태바 아이콘 색을 바꿀 때와, 뒤로가기 콜백을 등록할 때 쓴다.
  */
@@ -80,7 +125,7 @@ internal fun SystemBackHandler(enabled: Boolean, onBack: () -> Unit) {
     val currentOnBack by rememberUpdatedState(onBack)
     val mode = systemBackMode(Build.VERSION.SDK_INT, enabled, activity != null)
     if (mode == SystemBackMode.LEGACY_BACK_HANDLER) {
-        BackHandler(enabled = true, onBack = onBack)
+        BackHandler(enabled = true, onBack = { invokeBackOnce(onBack) })
         return
     }
     DisposableEffect(activity, mode) {
@@ -91,11 +136,27 @@ internal fun SystemBackHandler(enabled: Boolean, onBack: () -> Unit) {
             val dispatcher = activity.onBackInvokedDispatcher
             // 일반 OnBackInvokedCallback(OnBackAnimationCallback 아님)이라 3버튼 뒤로가기에서도
             // 진행 상태와 상관없이 onBackInvoked()가 불린다.
-            val callback = OnBackInvokedCallback { currentOnBack() }
+            val callback = OnBackInvokedCallback { invokeBackOnce(currentOnBack) }
             dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
             onDispose { dispatcher.unregisterOnBackInvokedCallback(callback) }
         } else {
             onDispose {}
         }
     }
+}
+
+/**
+ * 뒤로가기 한 번을 실제로 실행한다.
+ *
+ * - 같은 입력이 두 경로로 중복 도착하면 두 번째는 버린다([systemBackPressGate]).
+ * - 상태를 바꾼 뒤 곧바로 Compose 스냅샷 적용 알림을 보내, 플랫폼 입력 단계에서 불려도
+ *   다음 프레임에 반드시 다시 그려지게 한다.
+ */
+internal fun invokeBackOnce(onBack: () -> Unit, gate: BackPressGate = systemBackPressGate) {
+    if (!gate.tryEnter()) {
+        Log.d("PhotoEditorBack", "중복 뒤로가기 무시(같은 입력이 두 번 도착)")
+        return
+    }
+    onBack()
+    Snapshot.sendApplyNotifications()
 }

@@ -2506,10 +2506,14 @@ private fun PhotoEditorApp() {
                 infoMessage = "사진을 저장하는 중입니다. 잠시 후 다시 시도해 주세요."
         }
     }
-    // 그 밖의 화면 뒤로가기 처리도 이 한 곳에서만 한다. 뷰어는 자기 뒤로가기 콜백을 따로 두지 않는다.
+    // 그 밖의 화면 뒤로가기 처리도 이 한 곳에서만 한다.
     // 콜백 등록은 SystemBackHandler가 Activity의 OnBackInvokedDispatcher에 직접 한다(API 33+).
-    // 뷰어가 떠 있으면 확대 여부·상단 바 표시·사진 선택과 상관없이 언제나 뷰어만 닫는다.
-    SystemBackHandler(enabled = !inEditor && (showAlbumPhotoViewer || screen != "home")) {
+    //
+    // 크게 보기(뷰어)가 떠 있는 동안에는 이 화면 핸들러를 끄고, 뷰어가 자기 뒤로가기 핸들러를
+    // 따로 단다(AlbumPhotoViewer 안의 SystemBackHandler). 그래서 뷰어 화면에서는 무슨 일이 있어도
+    // "뷰어 닫기" 한 단계만 실행되고, 같은 입력이 두 번 도착해도 앨범 목록 나가기까지 연달아
+    // 실행되지 않는다(2026-12-28 실기기 영상: ◁ 한 번에 뷰어→앨범 목록으로 두 단계가 튀었음).
+    SystemBackHandler(enabled = !inEditor && !showAlbumPhotoViewer && screen != "home") {
         // 실기기 재확인용 진단 로그(한 줄): 뒤로가기 한 번이 어떤 상태로 들어오는지 logcat에서 본다.
         // `adb logcat -s PhotoEditorBack`
         android.util.Log.d("PhotoEditorBack", "back: viewer=$showAlbumPhotoViewer screen=$screen selected=${albumSelectedUris.size}")
@@ -3732,6 +3736,8 @@ private fun PhotoEditorApp() {
                 albumName = viewerAlbum.name,
                 favoriteUris = favoriteUris,
                 onToggleFavorite = { photo -> toggleSingleFavorite(photo) },
+                // 뒤로가기는 이 뷰어가 직접 받아 뷰어만 닫는다(screen은 albumPhotos 그대로).
+                onClose = { showAlbumPhotoViewer = false },
                 onAlbumEmpty = {
                     // 남은 사진이 없으면 앨범 상세 대신 앨범 목록으로 돌아간다.
                     showAlbumPhotoViewer = false
@@ -5746,6 +5752,7 @@ private fun AlbumPhotoViewer(
     albumName: String,
     favoriteUris: Set<String> = emptySet(),
     onToggleFavorite: (PhotoEntry) -> Unit = {},
+    onClose: () -> Unit,
     onAlbumEmpty: () -> Unit,
     onEdit: (PhotoEntry) -> Unit,
     onDelete: (PhotoEntry) -> Unit
@@ -5790,10 +5797,14 @@ private fun AlbumPhotoViewer(
         zoomed = false
         zoomResetSignal++
     }
-    // 뒤로가기는 이 뷰어가 아니라 바깥 화면(MainActivity)의 SystemBackHandler 한 곳에서 받는다.
-    // (뷰어가 자기 뒤로가기 콜백을 함께 등록하면 등록 순서에 따라 한 번이 먹히지 않는다.)
-    // 뷰어가 떠 있는 동안의 뒤로가기는 `albumBackStep(showAlbumPhotoViewer = true, …)`이
-    // CLOSE_VIEWER로 정해 `showAlbumPhotoViewer = false`로 이어진다(앨범 사진 목록으로 복귀).
+    // 뒤로가기는 이 뷰어가 직접 받아 뷰어만 닫는다. 이 핸들러는 오직 onClose()만 부르고
+    // 화면(screen)은 건드리지 않는다. 뷰어가 떠 있는 동안 바깥 화면 핸들러는 꺼져 있으므로,
+    // 같은 입력이 두 번 도착해도 앨범 목록 나가기까지 연달아 실행되지 않는다.
+    // (`albumBackStep(showAlbumPhotoViewer = true, …)` = CLOSE_VIEWER와 같은 규칙)
+    SystemBackHandler(enabled = true) {
+        android.util.Log.d("PhotoEditorBack", "viewer back: close viewer")
+        onClose()
+    }
 
     Surface(color = CanvasColor, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {

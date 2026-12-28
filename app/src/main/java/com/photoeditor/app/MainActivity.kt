@@ -36,7 +36,6 @@ import com.photoeditor.app.data.reeditOutputMime
 import com.photoeditor.app.data.resolveCleanupPlan
 import com.photoeditor.app.data.sweepEmptyAlbumFolders
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -2498,7 +2497,8 @@ private fun PhotoEditorApp() {
             syncActiveAlbum(refreshed)
         }
     }
-    BackHandler(enabled = inEditor) {
+    // 편집 화면 뒤로가기: 변경 사항에 따라 바로 나가거나 종료 확인 팝업을 띄운다.
+    SystemBackHandler(enabled = inEditor) {
         when (editorExitAction(editorDirty, editorSaving)) {
             EditorExitAction.EXIT -> exitEditorAndRefresh()
             EditorExitAction.CONFIRM -> showExitDialog = true
@@ -2506,36 +2506,31 @@ private fun PhotoEditorApp() {
                 infoMessage = "사진을 저장하는 중입니다. 잠시 후 다시 시도해 주세요."
         }
     }
-    BackHandler(enabled = !inEditor && (showAlbumPhotoViewer || screen != "home")) {
-        // 뒤로가기 처리는 이 한 곳에서만 한다. 크게 보기(뷰어)는 자기 BackHandler를 두지 않으므로,
-        // 두 콜백의 등록 순서에 따라 한 번이 먹히지 않는 일이 생기지 않는다.
-        // 뷰어가 떠 있으면 확대 여부·상단 바 표시·사진 선택과 상관없이 언제나 뷰어만 닫는다.
+    // 그 밖의 화면 뒤로가기 처리도 이 한 곳에서만 한다. 뷰어는 자기 뒤로가기 콜백을 따로 두지 않는다.
+    // 콜백 등록은 SystemBackHandler가 Activity의 OnBackInvokedDispatcher에 직접 한다(API 33+).
+    // 뷰어가 떠 있으면 확대 여부·상단 바 표시·사진 선택과 상관없이 언제나 뷰어만 닫는다.
+    SystemBackHandler(enabled = !inEditor && (showAlbumPhotoViewer || screen != "home")) {
         // 실기기 재확인용 진단 로그(한 줄): 뒤로가기 한 번이 어떤 상태로 들어오는지 logcat에서 본다.
         // `adb logcat -s PhotoEditorBack`
         android.util.Log.d("PhotoEditorBack", "back: viewer=$showAlbumPhotoViewer screen=$screen selected=${albumSelectedUris.size}")
         when (albumBackStep(showAlbumPhotoViewer, hasSelection = hasScreenSelection())) {
             AlbumBackStep.CLOSE_VIEWER -> {
                 showAlbumPhotoViewer = false
-                return@BackHandler
+                return@SystemBackHandler
             }
             AlbumBackStep.CLEAR_SELECTION -> {
                 clearSelectionStep()
-                return@BackHandler
+                return@SystemBackHandler
             }
             AlbumBackStep.LEAVE_SCREEN -> Unit
         }
         if (screen == "trashAlbumPhotos") selectedTrashUris.clear()
-        screen = when (screen) {
-            "visibleFolders" -> "settings"
-            "settings" -> "home"
-            "albumPhotos" -> if (activeAlbum?.relativePath?.startsWith("Pictures/PhotoEditor/Upload/") == true) "uploadAlbums" else "editAlbums"
-            "backup" -> "editAlbums"
-            "trashAlbumPhotos" -> "trash"
-            "restoredPreview" -> if (restoredOriginScreen == "trashAlbumPhotos" &&
-                trashedPhotos.any { it.relativePath == activeTrashAlbumPath }
-            ) "trashAlbumPhotos" else "trash"
-            else -> "home"
-        }
+        screen = screenAfterBack(
+            screen = screen,
+            activeAlbumPath = activeAlbum?.relativePath,
+            restoredOriginScreen = restoredOriginScreen,
+            hasActiveTrashAlbum = trashedPhotos.any { it.relativePath == activeTrashAlbumPath }
+        )
         selected.clear()
         albumSelectedUris.clear()
     }
@@ -5744,19 +5739,6 @@ private fun ViewerIconButton(
  * albumPhotos의 사진 하나를 전체 화면으로 크게 보는 뷰어.
  * 같은 앨범 안 사진을 좌우로 넘기고, 오른쪽 위 아이콘으로 재편집·휴지통 이동을 수행한다.
  */
-/**
- * LocalContext에서 실제 Activity를 찾는다(테마 래퍼로 감싸여 있을 수 있다).
- * 뷰어처럼 상태바 아이콘 색을 바꿀 때 쓴다.
- */
-private fun findHostActivity(context: android.content.Context): Activity? {
-    var current: android.content.Context? = context
-    while (current is android.content.ContextWrapper) {
-        if (current is Activity) return current
-        current = current.baseContext
-    }
-    return null
-}
-
 @Composable
 private fun AlbumPhotoViewer(
     photos: List<PhotoEntry>,
@@ -5808,8 +5790,8 @@ private fun AlbumPhotoViewer(
         zoomed = false
         zoomResetSignal++
     }
-    // 뒤로가기는 이 뷰어가 아니라 바깥 화면(MainActivity)의 BackHandler 한 곳에서 받는다.
-    // (뷰어가 자기 BackHandler를 함께 등록하면 콜백 우선순위가 바뀌어 한 번이 먹히지 않는다.)
+    // 뒤로가기는 이 뷰어가 아니라 바깥 화면(MainActivity)의 SystemBackHandler 한 곳에서 받는다.
+    // (뷰어가 자기 뒤로가기 콜백을 함께 등록하면 등록 순서에 따라 한 번이 먹히지 않는다.)
     // 뷰어가 떠 있는 동안의 뒤로가기는 `albumBackStep(showAlbumPhotoViewer = true, …)`이
     // CLOSE_VIEWER로 정해 `showAlbumPhotoViewer = false`로 이어진다(앨범 사진 목록으로 복귀).
 

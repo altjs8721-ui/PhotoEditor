@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -172,7 +171,8 @@ internal fun BackupScreen(
         }
     }
 
-    BackHandler(enabled = working) {
+    // 백업이 진행 중일 때만 시스템 뒤로가기를 가로채 안내 문구를 보여 준다(나머지는 바깥 SystemBackHandler가 처리).
+    SystemBackHandler(enabled = working) {
         messages = listOf("작업을 멈추려면 백업 취소를 눌러 주세요.")
     }
 

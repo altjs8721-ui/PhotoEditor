@@ -4260,3 +4260,79 @@ AlbumPhotoViewer에서 사진 정보(앨범명 / 해상도·용량)가 Horizonta
 2) 밝은 잎·어두운 화분 위에서 하트 윤곽이 잘 보이고 아래에 은은한 검정 그림자가 살짝 있는지
 3) 하단 선택 바 `♡ 즐겨찾기`와 크게 보기 우상단 하트는 예전 모양 그대로인지
 4) 갤러리·홈 갤러리·앨범 사진 목록의 썸네일 배지가 모두 같은 모양인지
+
+================================================================================
+2026-12-28 — 사진 뷰어 뒤로가기 근본 수정 (OnBackInvokedCallback 직접 등록)
+================================================================================
+
+1) 원인 (코드 근거)
+
+- app/build.gradle.kts: compileSdk = 37, targetSdk = 37. Android 16(API 36)+ /
+  targetSdk 36+ 에서는 예측형 뒤로가기가 기본이라 시스템이 Activity.onBackPressed()와
+  KeyEvent.KEYCODE_BACK을 더 이상 전달하지 않고 OnBackInvokedDispatcher로 보낸다.
+- AndroidManifest.xml: a13cafa에서 android:enableOnBackInvokedCallback="false"를 추가했는데,
+  이 값이 false면 시스템(WindowOnBackInvokedDispatcher.checkApplicationCallbackRegistration)이
+  앱의 OnBackInvokedCallback 등록을 거부한다("OnBackInvokedCallback is not enabled for the application").
+  targetSdk 37 + Android 16+ 기기에서는 뒤로가기가 OnBackInvoked 쪽으로 오는데 등록은 거부되니
+  ◁ 버튼이 아무 반응이 없었다.
+- androidx.activity:activity-compose:1.13.0의 Compose BackHandler는 내부적으로
+  NavigationEventDispatcher → OnBackInvokedInput을 거쳐 API 34+ 에서
+  OnBackAnimationCallback을 등록한다. AOSP WindowOnBackInvokedDispatcher.onBackInvoked()는
+  callback instanceof OnBackAnimationCallback && !isBackAnimationInProgress() 이면
+  "ProgressAnimator was not in progress, skip onBackInvoked()." 로그만 남기고 완료를 건너뛴다.
+  3버튼 내비게이션 ◁ 처럼 손가락 진행(progress) 이벤트 없이 눌리는 뒤로가기에서 이 조건에 걸려
+  콜백이 완료되지 않았다(이전에 "첫 뒤로가기는 씹히고 두 번째에 빠져나감"이 난 이유).
+
+2) 바뀐 것
+
+- SystemBackHandler.kt 추가: 시스템 뒤로가기를 Activity의 onBackInvokedDispatcher에
+  일반 OnBackInvokedCallback(OnBackAnimationCallback 아님)으로 PRIORITY_DEFAULT에 직접 등록한다.
+  - API 33+ : OnBackInvokedCallback 직접 등록(진행 상태와 무관하게 onBackInvoked()가 불림).
+  - API 32 이하 : 기존 Compose BackHandler(onBackPressed 경로).
+  - enabled=false이면 아무것도 등록하지 않아 시스템 기본 뒤로가기(홈 애니메이션/종료)에 맡긴다.
+  - 같은 우선순위에서는 나중에 등록한 콜백이 먼저 불리므로 편집·뷰어·백업 작업 콜백이
+    바깥 화면 콜백을 자연스럽게 덮는다.
+- AndroidManifest.xml: android:enableOnBackInvokedCallback="true"
+  (API 33~35 기기는 예측형 뒤로가기 파이프라인에 정식 opt-in, API 36+ 기본값과 일치).
+- MainActivity.kt: 루트 BackHandler 2곳(편집 화면·그 밖의 화면)을 SystemBackHandler로 교체.
+  뷰어는 자기 콜백을 두지 않고 바깥 SystemBackHandler 한 곳에서 albumBackStep으로 뷰어만 닫는다.
+  화면 이동 대상 계산은 AlbumBackNavigation.kt의 screenAfterBack()으로 분리(동작 동일).
+  findHostActivity()는 SystemBackHandler.kt로 이동.
+- BackupScreen.kt: 백업 진행 중 뒤로가기 가로채기 1곳을 SystemBackHandler로 교체.
+- 다른 기능·UI(즐겨찾기 하트 배지, 선택 바, 공유 등)는 건드리지 않았다.
+
+3) 수정 파일
+
+- app/src/main/AndroidManifest.xml — enableOnBackInvokedCallback false → true
+- app/src/main/java/com/photoeditor/app/SystemBackHandler.kt — 신규(SystemBackMode,
+  systemBackMode, findHostActivity, SystemBackHandler)
+- app/src/main/java/com/photoeditor/app/MainActivity.kt — BackHandler 2곳 → SystemBackHandler,
+  screenAfterBack 호출, findHostActivity 제거
+- app/src/main/java/com/photoeditor/app/BackupScreen.kt — BackHandler → SystemBackHandler
+- app/src/main/java/com/photoeditor/app/AlbumBackNavigation.kt — screenAfterBack() 추가
+- app/src/test/java/com/photoeditor/app/SystemBackHandlerTest.kt — 신규 6건
+  (SDK별 모드 분기, 매니페스트 값 true·false 아님, OnBackAnimationCallback 미등록 소스 가드)
+- app/src/test/java/com/photoeditor/app/AlbumBackNavigationTest.kt — screenAfterBack 4건 추가
+- README.TXT — 이 기록
+
+4) 검증 (2026-12-28, 이 작업 환경)
+
+- JAVA_HOME=/workspace/tools/jdk-17.0.21.1+2 ANDROID_HOME=/workspace/tools/android-sdk
+  GRADLE_USER_HOME=/workspace/.gradle sh gradlew testDebugUnitTest --max-workers=1
+  -Pandroid.builder.sdkDownload=false --offline
+  → BUILD SUCCESSFUL. 36개 클래스 439건, 실패 0(신규 10건 포함).
+- sh gradlew assembleDebug --max-workers=1 -Pandroid.builder.sdkDownload=false --offline
+  → BUILD SUCCESSFUL. app/build/outputs/apk/debug/app-debug.apk (40,191,392 bytes)
+  testOnly 없음, targetSdkVersion=37, enableOnBackInvokedCallback=true(패키징 매니페스트 확인),
+  서명 CN=Android Debug SHA-256 08a3fca3…46d04a03 (직전 APK와 동일 키 → 덮어쓰기 업데이트 가능).
+
+5) 실기기(갤럭시) 확인 항목
+
+1) 사진 뷰어에서 3버튼 ◁ 한 번에 앨범 사진 목록으로 돌아오는지(첫 누름이 씹히지 않는지)
+2) 뷰어에서 왼쪽/오른쪽 끝 제스처 뒤로가기도 한 번에 뷰어만 닫는지
+3) 앨범 사진 목록 → 편집 앨범 목록, 휴지통 앨범 → 휴지통, 설정 → 홈, 백업 → 편집 앨범 목록으로
+   한 단계씩 돌아가는지
+4) 사진·앨범을 선택한 상태에서 뒤로가기: 선택만 먼저 풀리고, 한 번 더 누르면 화면을 나가는지
+5) 편집 화면에서 뒤로가기: 변경 없으면 바로 나가고, 변경 있으면 "편집 모드를 종료할까요?" 팝업,
+   저장 중이면 안내 문구가 뜨는지
+6) 홈 화면에서 뒤로가기: 앱 홈 애니메이션/종료로 빠지는지

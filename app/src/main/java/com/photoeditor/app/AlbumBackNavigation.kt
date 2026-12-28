@@ -29,3 +29,28 @@ internal fun albumBackStep(showingViewer: Boolean, hasSelection: Boolean): Album
     hasSelection -> AlbumBackStep.CLEAR_SELECTION
     else -> AlbumBackStep.LEAVE_SCREEN
 }
+
+/**
+ * [AlbumBackStep.LEAVE_SCREEN]일 때 돌아갈 화면.
+ *
+ * - 앨범 사진 목록 → 그 앨범이 속한 앨범 목록(편집 앨범 ↔ 업로드 앨범)
+ * - 휴지통 앨범 → 휴지통 목록, 설정·보이기 폴더 → 홈/설정
+ * - 복원 미리보기 → 원래 휴지통 목록(그 앨범이 아직 휴지통에 남아 있으면 앨범 상세)
+ * - 그 밖의 화면(홈 포함) → 홈
+ */
+internal fun screenAfterBack(
+    screen: String,
+    activeAlbumPath: String?,
+    restoredOriginScreen: String?,
+    hasActiveTrashAlbum: Boolean
+): String = when (screen) {
+    "visibleFolders" -> "settings"
+    "settings" -> "home"
+    "albumPhotos" ->
+        if (activeAlbumPath?.startsWith("Pictures/PhotoEditor/Upload/") == true) "uploadAlbums" else "editAlbums"
+    "backup" -> "editAlbums"
+    "trashAlbumPhotos" -> "trash"
+    "restoredPreview" ->
+        if (restoredOriginScreen == "trashAlbumPhotos" && hasActiveTrashAlbum) "trashAlbumPhotos" else "trash"
+    else -> "home"
+}
